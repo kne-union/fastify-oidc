@@ -272,9 +272,31 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
       }
       return globalThis.fetch(url, init);
     },
+    // 浏览器授权失败（如 interaction 过期）时不要吐 JSON；跳 SPA 回调页由前端引导重新登录。
+    // 纯 API 客户端（Accept 只要 JSON、不要 HTML）仍返回 JSON。
     renderError: async (ctx, out) => {
-      ctx.type = 'json';
-      ctx.body = out;
+      const accept = String(ctx.get('accept') || '');
+      const wantsJson = accept.includes('application/json') && !accept.includes('text/html');
+      if (wantsJson) {
+        ctx.type = 'json';
+        ctx.body = out;
+        return;
+      }
+      const params = new URLSearchParams();
+      if (out.error) {
+        params.set('error', out.error);
+      }
+      if (out.error_description) {
+        params.set('error_description', out.error_description);
+      }
+      if (out.state) {
+        params.set('state', out.state);
+      }
+      const path = options.errorRedirectPath || '/oidc-callback';
+      const target = new URL(path, `${runtime.issuerOrigin}/`);
+      target.search = params.toString();
+      ctx.status = 303;
+      ctx.redirect(target.toString());
     }
   };
 

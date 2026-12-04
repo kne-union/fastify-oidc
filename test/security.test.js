@@ -145,7 +145,31 @@ describe('@kne/fastify-oidc 安全与管理', function () {
       await atInteraction(async uid => {
         const response = await fetch(`${app.origin}/api/oidc/interaction/${uid}/details`);
         expect(response.status).to.equal(400);
-        expect((await response.json()).message).to.equal('登录会话已失效，请从应用重新发起登录');
+        const body = await response.json();
+        expect(body.message).to.equal('登录会话已失效，请从应用重新发起登录');
+        expect(body.messageId).to.equal('interactionExpired');
+      });
+    });
+
+    it('should not redirect entry to SPA with a dead uid when cookie is missing', async () => {
+      await atInteraction(async uid => {
+        const response = await fetch(`${app.origin}/api/oidc/interaction/${uid}`, { redirect: 'manual' });
+        expect(response.status).to.equal(303);
+        const location = new URL(response.headers.get('location'));
+        expect(location.pathname).to.equal('/oidc-interaction');
+        expect(location.searchParams.get('uid')).to.equal(null);
+        expect(location.searchParams.get('error')).to.equal('interaction_expired');
+      });
+    });
+
+    it('should redirect entry with uid when interaction cookie is valid', async () => {
+      await atInteraction(async (uid, browser) => {
+        const cookie = [...browser.cookies.values()].map(item => `${item.name}=${item.value}`).join('; ');
+        const response = await fetch(`${app.origin}/api/oidc/interaction/${uid}`, { redirect: 'manual', headers: { cookie } });
+        expect(response.status).to.equal(303);
+        const location = new URL(response.headers.get('location'));
+        expect(location.searchParams.get('uid')).to.equal(uid);
+        expect(location.searchParams.has('error')).to.equal(false);
       });
     });
   });

@@ -43,8 +43,10 @@ describe('@kne/fastify-oidc 国际化', function () {
       const en = await inject('/api/oidc/interaction/unknown/details', 'en-US');
       expect(en.statusCode).to.equal(400);
       expect(en.json().message).to.equal('The login session has expired, please start the login again from the application');
+      expect(en.json().messageId).to.equal('interactionExpired');
       const zh = await inject('/api/oidc/interaction/unknown/details', 'zh-CN');
       expect(zh.json().message).to.equal('登录会话已失效，请从应用重新发起登录');
+      expect(zh.json().messageId).to.equal('interactionExpired');
     });
 
     it('should not translate errors thrown by other packages', async () => {

@@ -73,10 +73,22 @@ module.exports = fp(async (fastify, { memberships = {}, tenantPermissions = {}, 
     mfa,
     services: {
       setting: {
-        getMfa: async ({ tenantId }) => Object.assign({ enabled: false, methods: ['sms'], maxAge: 86400 }, mfa[tenantId])
+        // 与真实 fastify-tenant 一致：租户行不存在时 detail/getMfa 抛 tenantNotFound
+        getMfa: async ({ tenantId }) => {
+          const row = await ns.models.tenant.findByPk(tenantId);
+          if (!row) {
+            throw Object.assign(new Error('租户不存在'), { messageScope: '@kne/fastify-tenant', messageId: 'tenantNotFound' });
+          }
+          return Object.assign({ enabled: false, methods: ['sms'], maxAge: 86400 }, mfa[tenantId]);
+        }
       },
       tenant: {
-        detail: async ({ id }) => Object.assign({ id, name: tenantName(id), status: 'open', company: { name: `${tenantName(id)} 公司` } }, profiles[id])
+        detail: async ({ id }) => {
+          if (deletedTenants.has(String(id))) {
+            throw Object.assign(new Error('租户不存在'), { messageScope: '@kne/fastify-tenant', messageId: 'tenantNotFound' });
+          }
+          return Object.assign({ id, name: tenantName(id), status: 'open', company: { name: `${tenantName(id)} 公司` } }, profiles[id]);
+        }
       },
       permission: {
         list: async ({ tenantId }) => ({ codes: tenantPermissions[tenantId] || [] }),
@@ -86,15 +98,17 @@ module.exports = fp(async (fastify, { memberships = {}, tenantPermissions = {}, 
         }
       },
       user: {
-        tenantList: async ({ id }) => ({
-          list: listOf(id).map(item => ({
-            id: item.id,
-            tenantId: item.tenantId,
-            status: item.status || 'open',
-            tenant: { name: item.name, status: 'open' }
-          })),
-          defaultTenantId: listOf(id)[0]?.tenantId || null
-        }),
+        tenantList: async ({ id }) => {
+          const list = listOf(id)
+            .filter(item => !deletedTenants.has(String(item.tenantId)))
+            .map(item => ({
+              id: item.id,
+              tenantId: item.tenantId,
+              status: item.status || 'open',
+              tenant: { name: item.name, status: 'open' }
+            }));
+          return { list, defaultTenantId: list[0]?.tenantId || null };
+        },
         getTenantUserInfo: async ({ id, tenantId }) => {
           const item = listOf(id).find(member => member.tenantId === String(tenantId)) || listOf(id)[0];
           if (!item) {

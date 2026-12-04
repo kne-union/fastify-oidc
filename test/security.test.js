@@ -7,7 +7,8 @@ const { oauth, createBrowser, discover, login, refresh, getJson, decodeJwt } = r
 const USERS = [
   { id: '1001', nickname: '张三', email: 'zhangsan@test.com', password: 'pwd-1', isSuperAdmin: true },
   { id: '1002', nickname: '李四', email: 'lisi@test.com', password: 'pwd-2' },
-  { id: '1004', nickname: '无租户', email: 'none@test.com', password: 'pwd-4' }
+  { id: '1004', nickname: '无租户', email: 'none@test.com', password: 'pwd-4' },
+  { id: '1005', nickname: '多租户成员', email: 'multi@test.com', password: 'pwd-5' }
 ];
 
 const MEMBERSHIPS = {
@@ -15,11 +16,16 @@ const MEMBERSHIPS = {
     { id: 'tu-a', tenantId: 'tenant-a', name: '租户 A', roles: ['admin'], permissions: ['order:read'] },
     { id: 'tu-b', tenantId: 'tenant-b', name: '租户 B', roles: ['viewer'], permissions: [] }
   ],
-  1002: [{ id: 'tu-c', tenantId: 'tenant-a', name: '租户 A', roles: ['viewer'], permissions: [] }]
+  1002: [{ id: 'tu-c', tenantId: 'tenant-a', name: '租户 A', roles: ['viewer'], permissions: [] }],
+  1005: [
+    { id: 'tu-m1', tenantId: 'tenant-a', name: '租户 A', roles: ['admin'], permissions: ['order:read'] },
+    { id: 'tu-m2', tenantId: 'tenant-b', name: '租户 B', roles: ['viewer'], permissions: [] }
+  ]
 };
 
 const ZHANGSAN = { email: 'zhangsan@test.com', password: 'pwd-1' };
 const LISI = { email: 'lisi@test.com', password: 'pwd-2' };
+const MULTI = { email: 'multi@test.com', password: 'pwd-5' };
 const ADMIN = { 'x-user-token': 'legacy:1001' };
 
 describe('@kne/fastify-oidc 安全与管理', function () {
@@ -190,7 +196,7 @@ describe('@kne/fastify-oidc 安全与管理', function () {
             const base = `${app.origin}/api/oidc/interaction/${uid}`;
             const details = await (await browser.request(`${base}/details`)).json();
             if (details.prompt.name === 'login') {
-              return (await browser.json(`${base}/login`, ZHANGSAN)).redirectTo;
+              return (await browser.json(`${base}/login`, MULTI)).redirectTo;
             }
             expect(details.prompt.name).to.equal('tenant');
             expect(await postError(browser, `${base}/tenant`, { tenantId: 'tenant-x' })).to.deep.equal({ status: 400, message: '当前用户不属于该租户或租户已关闭' });
@@ -207,7 +213,7 @@ describe('@kne/fastify-oidc 安全与管理', function () {
     });
 
     it('should not silently switch to a tenant the user does not belong to', async () => {
-      const { browser } = await loginAs({ credentials: ZHANGSAN, tenantId: 'tenant-a' });
+      const { browser } = await loginAs({ credentials: MULTI, tenantId: 'tenant-a' });
       const error = await loginError({ browser, extra: { prompt: 'none', tenant_id: 'tenant-x' } });
       expect(error.error).to.equal('interaction_required');
 
@@ -227,7 +233,7 @@ describe('@kne/fastify-oidc 安全与管理', function () {
     });
 
     it('should keep current tenant when requested tenant equals current', async () => {
-      const { browser } = await loginAs({ credentials: ZHANGSAN, tenantId: 'tenant-b' });
+      const { browser } = await loginAs({ credentials: ZHANGSAN, extra: { tenant_id: 'tenant-b' } });
       const { tokens, onInteraction } = await loginAs({ browser, extra: { prompt: 'none', tenant_id: 'tenant-b' } });
       expect(onInteraction.steps).to.deep.equal([]);
       expect(decodeJwt(tokens.access_token)[`${app.origin}/tenant_id`]).to.equal('tenant-b');

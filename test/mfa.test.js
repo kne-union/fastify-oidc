@@ -80,6 +80,26 @@ describe('@kne/fastify-oidc 租户短信 MFA', function () {
     expect(tenantIdOf(tokens)).to.equal('tenant-b');
   });
 
+  it('会话租户被删除后应清掉并重新选择可用租户，且不因 getMfa tenantNotFound 变成 server_error', async () => {
+    const first = await loginAs({ credentials: zhangsan, tenantId: 'tenant-b' });
+    expect(tenantIdOf(first.tokens)).to.equal('tenant-b');
+
+    app.fastify.tenant.deletedTenants.add('tenant-b');
+    try {
+      const { tokens, onInteraction } = await loginAs({
+        browser: first.browser,
+        credentials: zhangsan,
+        tenantId: 'tenant-a',
+        extra: { max_age: '0' }
+      });
+      expect(onInteraction.steps).to.include('tenant');
+      expect(tenantIdOf(tokens)).to.equal('tenant-a');
+      expect(tokens.access_token).to.be.a('string');
+    } finally {
+      app.fastify.tenant.deletedTenants.delete('tenant-b');
+    }
+  });
+
   it('开启 MFA 的租户必须短信验证，通过后 amr 含 sms / mfa 且 auth_time 不变', async () => {
     const first = await loginAs({ credentials: zhangsan, tenantId: 'tenant-b', extra: { max_age: '3600' } });
     const authTime = decodeJwt(first.tokens.id_token).auth_time;

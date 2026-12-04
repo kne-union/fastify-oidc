@@ -5,7 +5,8 @@ const { oauth, insecure, createBrowser, discover, login, refresh, getJson, decod
 const USERS = [
   { id: '1001', nickname: '张三', email: 'zhangsan@test.com', password: 'pwd-1', isSuperAdmin: true },
   { id: '1002', nickname: '李四', email: 'lisi@test.com', password: 'pwd-2' },
-  { id: '1003', nickname: '已禁用', email: 'disabled@test.com', password: 'pwd-3', status: 11 }
+  { id: '1003', nickname: '已禁用', email: 'disabled@test.com', password: 'pwd-3', status: 11 },
+  { id: '1005', nickname: '多租户成员', email: 'multi@test.com', password: 'pwd-5' }
 ];
 
 const MEMBERSHIPS = {
@@ -13,7 +14,11 @@ const MEMBERSHIPS = {
     { id: 'tu-a', tenantId: 'tenant-a', name: '租户 A', roles: ['admin'], permissions: ['order:read'] },
     { id: 'tu-b', tenantId: 'tenant-b', name: '租户 B', roles: ['viewer'], permissions: [] }
   ],
-  1002: [{ id: 'tu-c', tenantId: 'tenant-a', name: '租户 A', roles: ['viewer'], permissions: [] }]
+  1002: [{ id: 'tu-c', tenantId: 'tenant-a', name: '租户 A', roles: ['viewer'], permissions: [] }],
+  1005: [
+    { id: 'tu-m1', tenantId: 'tenant-a', name: '租户 A', roles: ['admin'], permissions: ['order:read'] },
+    { id: 'tu-m2', tenantId: 'tenant-b', name: '租户 B', roles: ['viewer'], permissions: [] }
+  ]
 };
 
 describe('@kne/fastify-oidc standalone 模式', function () {
@@ -101,7 +106,7 @@ describe('@kne/fastify-oidc standalone 模式', function () {
   describe('授权码 + PKCE 登录', () => {
     it('should login, select tenant and call api with bearer token', async () => {
       const { tokens, onInteraction } = await loginAs({
-        credentials: { type: 'email', email: 'zhangsan@test.com', password: 'pwd-1' },
+        credentials: { type: 'email', email: 'multi@test.com', password: 'pwd-5' },
         tenantId: 'tenant-b'
       });
       expect(onInteraction.steps).to.deep.equal(['login', 'tenant']);
@@ -111,19 +116,36 @@ describe('@kne/fastify-oidc standalone 模式', function () {
 
       const claims = decodeJwt(tokens.access_token);
       expect(claims.aud).to.equal(audience);
-      expect(claims.sub).to.equal('1001');
+      expect(claims.sub).to.equal('1005');
       expect(claims[`${app.origin}/tenant_id`]).to.equal('tenant-b');
       expect(claims[`${app.origin}/roles`]).to.deep.equal(['viewer']);
       expect(claims.sid).to.be.a('string');
 
       const me = await getJson(`${app.origin}/api/me`, tokens.access_token);
       expect(me.status).to.equal(200);
-      expect(me.body.user.userId).to.equal('1001');
+      expect(me.body.user.userId).to.equal('1005');
       expect(me.body.user.tenantId).to.equal('tenant-b');
-      expect(me.body.userInfo.nickname).to.equal('张三');
+      expect(me.body.userInfo.nickname).to.equal('多租户成员');
 
       const tenantMe = await getJson(`${app.origin}/api/tenant-me`, tokens.access_token);
       expect(tenantMe.body.tenantId).to.equal('tenant-b');
+    });
+
+    it('should skip tenant prompt for super admin without tenant_id (admin login)', async () => {
+      const { tokens, onInteraction } = await loginAs({
+        credentials: { email: 'zhangsan@test.com', password: 'pwd-1' }
+      });
+      expect(onInteraction.steps).to.deep.equal(['login']);
+      expect(decodeJwt(tokens.access_token)[`${app.origin}/tenant_id`]).to.equal(undefined);
+    });
+
+    it('should bind tenant for super admin when authorize passes tenant_id', async () => {
+      const { tokens, onInteraction } = await loginAs({
+        credentials: { email: 'zhangsan@test.com', password: 'pwd-1' },
+        extra: { tenant_id: 'tenant-b' }
+      });
+      expect(onInteraction.steps).to.deep.equal(['login']);
+      expect(decodeJwt(tokens.access_token)[`${app.origin}/tenant_id`]).to.equal('tenant-b');
     });
 
     it('should auto select the only tenant', async () => {
@@ -169,7 +191,7 @@ describe('@kne/fastify-oidc standalone 模式', function () {
     });
 
     it('should switch tenant silently with tenant_id and prompt=none', async () => {
-      const { browser } = await loginAs({ credentials: { email: 'zhangsan@test.com', password: 'pwd-1' }, tenantId: 'tenant-a' });
+      const { browser } = await loginAs({ credentials: { email: 'zhangsan@test.com', password: 'pwd-1' }, extra: { tenant_id: 'tenant-a' } });
       const { tokens, onInteraction } = await loginAs({ browser, extra: { prompt: 'none', tenant_id: 'tenant-b' } });
       expect(onInteraction.steps).to.deep.equal([]);
       expect(decodeJwt(tokens.access_token)[`${app.origin}/tenant_id`]).to.equal('tenant-b');
@@ -222,7 +244,7 @@ describe('@kne/fastify-oidc standalone 模式', function () {
     });
 
     it('should check permission through tenant service', async () => {
-      const { tokens: a } = await loginAs({ credentials: { email: 'zhangsan@test.com', password: 'pwd-1' }, tenantId: 'tenant-a' });
+      const { tokens: a } = await loginAs({ credentials: { email: 'zhangsan@test.com', password: 'pwd-1' }, extra: { tenant_id: 'tenant-a' } });
       expect((await getJson(`${app.origin}/api/need-permission`, a.access_token)).status).to.equal(200);
       const { tokens: b } = await loginAs({ credentials: { email: 'lisi@test.com', password: 'pwd-2' } });
       expect((await getJson(`${app.origin}/api/need-permission`, b.access_token)).status).to.equal(403);
@@ -296,7 +318,7 @@ describe('@kne/fastify-oidc standalone 模式', function () {
     });
 
     it('should revoke tokens on permission change and allow silent re-login', async () => {
-      const { tokens, browser } = await loginAs({ credentials: { email: 'zhangsan@test.com', password: 'pwd-1' }, tenantId: 'tenant-a' });
+      const { tokens, browser } = await loginAs({ credentials: { email: 'zhangsan@test.com', password: 'pwd-1' }, extra: { tenant_id: 'tenant-a' } });
       // 令牌带毫秒级签发时间，同一秒内先签发后吊销也能区分，不需要等到下一秒
       expect(decodeJwt(tokens.access_token)[`${app.origin}/issued_at_ms`]).to.be.a('number');
       await app.fastify.oidc.onPermissionChange({ userIds: ['1001'] });
@@ -319,7 +341,7 @@ describe('@kne/fastify-oidc standalone 模式', function () {
     it('should re-select tenant when current tenant membership is removed', async () => {
       const memberships = app.fastify.tenant.memberships;
       const original = memberships['1001'];
-      const { browser } = await loginAs({ credentials: { email: 'zhangsan@test.com', password: 'pwd-1' }, tenantId: 'tenant-b' });
+      const { browser } = await loginAs({ credentials: { email: 'zhangsan@test.com', password: 'pwd-1' }, extra: { tenant_id: 'tenant-b' } });
       memberships['1001'] = original.filter(item => item.tenantId !== 'tenant-b');
       try {
         const { tokens, onInteraction } = await loginAs({ browser, extra: { prompt: 'none' } });

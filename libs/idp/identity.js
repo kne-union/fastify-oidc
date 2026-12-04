@@ -91,6 +91,26 @@ module.exports = ({ fastify, options }) => {
     return services.account.verifyCredentials(credentials);
   };
 
+  // 租户行是否仍存在（membership 可能残留指向已删租户）
+  const tenantExists = async tenantId => {
+    if (!tenantEnabled() || !tenantId) {
+      return false;
+    }
+    const detail = tenant().services.tenant?.detail;
+    if (typeof detail === 'function') {
+      try {
+        const row = plain(await detail({ id: tenantId }));
+        return !!row && row.status !== 'closed';
+      } catch (e) {
+        if (e?.messageId === 'tenantNotFound') {
+          return false;
+        }
+        throw e;
+      }
+    }
+    return true;
+  };
+
   // appCode：只保留已开通该子应用的租户；appOpen=false（应用已停用 / 删除）时没有可用租户
   const listTenants = async (accountId, { appCode, appOpen = true } = {}) => {
     if (!tenantEnabled() || (appCode && !appOpen)) {
@@ -99,7 +119,8 @@ module.exports = ({ fastify, options }) => {
     const { list, defaultTenantId } = await tenant().services.user.tenantList({ id: accountId });
     let result = list
       .map(plain)
-      .filter(item => item.status === 'open' && (!item.tenant || item.tenant.status === 'open'))
+      // 必须有租户实体且未关闭；orphan membership（tenant 缺失）不得出现在可选列表
+      .filter(item => item.status === 'open' && item.tenant && item.tenant.status === 'open')
       .map(item => ({
         tenantId: String(item.tenantId),
         tenantUserId: String(item.id),
@@ -107,6 +128,10 @@ module.exports = ({ fastify, options }) => {
         logo: item.tenant?.logo,
         companyName: item.tenant?.company?.name
       }));
+    if (result.length) {
+      const alive = await Promise.all(result.map(item => tenantExists(item.tenantId)));
+      result = result.filter((item, index) => alive[index]);
+    }
     if (appCode) {
       const enabled = await Promise.all(result.map(item => isAppEnabled(item.tenantId, appCode)));
       result = result.filter((item, index) => enabled[index]);
@@ -124,12 +149,21 @@ module.exports = ({ fastify, options }) => {
   };
 
   // 租户 MFA 配置来自 fastify-tenant 的 services.setting.getMfa；未启用租户或旧版本 fastify-tenant 没有该方法时视为未开启
+  // sessionTenant 可能残留已删租户：getMfa→detail 会抛 tenantNotFound，绝不能冒泡成 authorization server_error
   const getTenantMfa = async tenantId => {
     const getMfa = tenantEnabled() && tenantId ? tenant().services.setting?.getMfa : null;
     if (typeof getMfa !== 'function') {
       return { enabled: false };
     }
-    const mfa = (await getMfa({ tenantId })) || {};
+    let mfa;
+    try {
+      mfa = (await getMfa({ tenantId })) || {};
+    } catch (e) {
+      if (e?.messageId === 'tenantNotFound') {
+        return { enabled: false, tenantMissing: true };
+      }
+      throw e;
+    }
     if (!mfa.enabled) {
       return { enabled: false };
     }
@@ -256,6 +290,7 @@ module.exports = ({ fastify, options }) => {
     verifyCredentials,
     listTenants,
     isTenantMember,
+    tenantExists,
     getTenantMfa,
     getTenantUserInfo,
     getTenantContext,

@@ -74,23 +74,37 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
       await services.sessionTenant.set({ sessionUid, accountId, tenantId });
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     };
+    const canUse = tenantId => identity.isTenantMember(accountId, tenantId, scope);
 
-    if (chosen && (await identity.isTenantMember(accountId, chosen, scope))) {
+    if (chosen && (await canUse(chosen))) {
       return select(chosen);
     }
     const current = await services.sessionTenant.get({ sessionUid });
-    const currentTenantId = current && current.accountId === String(accountId) && (await identity.isTenantMember(accountId, current.tenantId, scope)) ? current.tenantId : null;
+    let currentTenantId = null;
+    if (current && current.accountId === String(accountId)) {
+      if (await canUse(current.tenantId)) {
+        currentTenantId = current.tenantId;
+      } else {
+        // 会话指向已删/不可用租户：清掉，后面按可用列表重选
+        await services.sessionTenant.remove({ sessionUid });
+      }
+    }
+
     if (requested) {
       if (requested === currentTenantId) {
         return interactionPolicy.Check.NO_NEED_TO_PROMPT;
       }
-      if (await identity.isTenantMember(accountId, requested, scope)) {
+      if (await canUse(requested)) {
         return select(requested);
       }
       // 请求的租户无效（如子应用误传本地租户 id）但只有一个可用租户时直接进入，没得选就不弹选择页
       const { list } = await identity.listTenants(accountId, scope);
       if (list.length === 1) {
         return select(list[0].tenantId);
+      }
+      // 多个可选或全部失效：重新选择（列表为空则无法选，放行无租户令牌）
+      if (list.length === 0) {
+        return interactionPolicy.Check.NO_NEED_TO_PROMPT;
       }
       return interactionPolicy.Check.REQUEST_PROMPT;
     }
@@ -103,6 +117,10 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     }
     if (list.length === 1) {
       return select(list[0].tenantId);
+    }
+    // 平台超管进 admin 不强制选租户（多租户时）；进租户门户走 login-tenant / tenant_id
+    if ((await identity.isSuperAdmin(accountId)) === true && !chosen) {
+      return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
     return interactionPolicy.Check.REQUEST_PROMPT;
   });
@@ -124,6 +142,11 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
     const mfa = await identity.getTenantMfa(current.tenantId);
+    // 租户已删：清会话租户，本轮跳过 MFA；下次授权由 tenantCheck 引导重选
+    if (mfa.tenantMissing) {
+      await services.sessionTenant.remove({ sessionUid });
+      return interactionPolicy.Check.NO_NEED_TO_PROMPT;
+    }
     if (!mfa.enabled) {
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
@@ -274,6 +297,7 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     },
     // 浏览器授权失败（如 interaction 过期）时不要吐 JSON；跳 SPA 回调页由前端引导重新登录。
     // 纯 API 客户端（Accept 只要 JSON、不要 HTML）仍返回 JSON。
+    // 发现文档声明 authorization_response_iss_parameter_supported 时，错误回调也须带 iss，否则 oauth 客户端报 iss missing。
     renderError: async (ctx, out) => {
       const accept = String(ctx.get('accept') || '');
       const wantsJson = accept.includes('application/json') && !accept.includes('text/html');
@@ -292,6 +316,7 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
       if (out.state) {
         params.set('state', out.state);
       }
+      params.set('iss', runtime.issuer);
       const path = options.errorRedirectPath || '/oidc-callback';
       const target = new URL(path, `${runtime.issuerOrigin}/`);
       target.search = params.toString();

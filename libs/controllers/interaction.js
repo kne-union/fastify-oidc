@@ -1,8 +1,9 @@
 const fp = require('fastify-plugin');
 const { str, any, obj, success } = require('../schema/response');
+const { MESSAGE_SCOPE } = require('../utils/intl');
 
 module.exports = fp(async (fastify, options) => {
-  const { services, translator } = fastify[options.name];
+  const { services, translator, idp } = fastify[options.name];
   if (!options.runtime.idpEnabled) {
     return;
   }
@@ -10,17 +11,56 @@ module.exports = fp(async (fastify, options) => {
   const base = `${options.prefix}/interaction/:uid`;
   const params = { type: 'object', required: ['uid'], properties: { uid: { type: 'string', description: '交互 uid（oidc-provider 跳转到登录交互页时带上的 uid）' } } };
   const tags = ['OIDC-登录交互'];
-  const HINT = '依赖浏览器携带的 oidc-provider 交互 cookie；交互过期或 uid 不匹配返回 400';
+  const HINT = '依赖浏览器携带的 oidc-provider 交互 cookie；交互过期或 uid 不匹配返回 400（body 含 messageId，便于前端自动重开授权）';
   const redirect = description => success(description, { type: 'object', properties: { redirectTo: str('前端需要跳转的地址（回到授权端点继续流程）') } });
+
+  // 本包错误带上稳定 messageId，供 SPA 识别会话失效并自动 restartLogin（勿只靠中文 msg）
+  fastify.setErrorHandler(async (error, request, reply) => {
+    if (error && error.messageScope === MESSAGE_SCOPE && error.messageId) {
+      await translator.translateError(request, error);
+      const statusCode = error.statusCode || 500;
+      return reply.status(statusCode).send({
+        statusCode,
+        message: error.message,
+        messageId: error.messageId,
+        ...(error.messageValues ? { messageValues: error.messageValues } : {})
+      });
+    }
+    return reply.send(error);
+  });
+
+  // 校验交互 cookie 是否仍指向该 uid；失效时不要把死 uid 丢给 SPA（否则用户停在过期页反复失败）
+  const isInteractionAlive = async (request, reply, uid) => {
+    try {
+      const provider = idp.getProvider();
+      if (!provider) {
+        return false;
+      }
+      const interaction = await provider.interactionDetails(request.raw, reply.raw);
+      return interaction?.uid === uid;
+    } catch (e) {
+      return false;
+    }
+  };
 
   fastify.get(
     base,
     {
-      schema: { tags, summary: '交互入口，跳转到前端登录交互页', description: '303 重定向到前端交互页（interactionPage?uid=<uid>），不返回 JSON', params }
+      schema: {
+        tags,
+        summary: '交互入口，跳转到前端登录交互页',
+        description: '303 重定向到前端交互页。cookie 有效且与 uid 匹配时带 uid；会话已失效或不匹配时不带 uid、改带 error=interaction_expired，由前端重新发起登录，避免落入死会话页',
+        params
+      }
     },
     async (request, reply) => {
       const target = new URL(options.interactionPage, options.runtime.origin);
-      target.searchParams.set('uid', request.params.uid);
+      const uid = request.params.uid;
+      if (await isInteractionAlive(request, reply, uid)) {
+        target.searchParams.set('uid', uid);
+      } else {
+        target.searchParams.set('error', 'interaction_expired');
+      }
       return reply.redirect(target.toString(), 303);
     }
   );

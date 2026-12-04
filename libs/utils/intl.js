@@ -68,4 +68,4 @@ const createTranslator = ({ fastify, options }) => {
   return { getLocale, t, translateError, wrap };
 };
 
-module.exports = { locale, createError, createTranslator };
+module.exports = { locale, createError, createTranslator, MESSAGE_SCOPE };

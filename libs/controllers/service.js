@@ -284,7 +284,7 @@ module.exports = fp(async (fastify, options) => {
       schema: {
         tags,
         summary: '租户成员分页（含角色 code 与所属组织），供 independent 子应用接管',
-        description: `${SERVICE_HINT}，需要 tenant:sync scope。只返回已关联账号的成员，按加入时间正序；应用停用或租户未开通时返回空列表`,
+        description: `${SERVICE_HINT}，需要 tenant:sync scope。按宿主租户用户 id 返回成员（含尚未绑定账号、userId 为空的成员），按加入时间正序；应用停用或租户未开通时返回空列表`,
         query: {
           type: 'object',
           required: ['tenantId', 'app'],
@@ -304,8 +304,8 @@ module.exports = fp(async (fastify, options) => {
             pageData: list(
               '当前页成员',
               obj('租户成员', {
-                id: str('租户成员 ID'),
-                userId: str('账号用户 ID'),
+                id: str('租户成员 ID（宿主侧，子应用作 sourceId）'),
+                userId: any('账号用户 ID；未加入/未绑定时为 null'),
                 name: any('成员姓名'),
                 email: any('邮箱'),
                 phone: any('手机号'),

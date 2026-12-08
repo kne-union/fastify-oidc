@@ -18,20 +18,27 @@ const mergeModules = (target, modules = []) => {
  * 模拟 @kne/fastify-tenant 的 services.user.tenantList / getTenantUserInfo、authenticate.tenantUser，以及应用中心需要的
  * setPermissionSource / onChange / permission.list / tenant.detail 和 role / org / user 模型的只读查询
  * memberships: { [userId]: [{ id, tenantId, name, roles: [code], permissions: [code], orgIds: [orgId] }] }
+ * pendingMembers: { [tenantId]: [{ id, memberName, email, phone, roles, orgIds, status, avatar }] } 尚未绑定账号的租户用户
  * tenantPermissions: { [tenantId]: [code] }，roles: { [tenantId]: [{ id, code, name, permissions }] }，orgs: { [tenantId]: [{ id, parentId, name, leaderUserId }] }
  * profiles: { [tenantId]: { logo, company } } 覆盖 tenant.detail 的返回
  * mfa: { [tenantId]: { enabled, methods, maxAge } } 作为 services.setting.getMfa 的返回
  */
-module.exports = fp(async (fastify, { memberships = {}, tenantPermissions = {}, roles = {}, orgs = {}, profiles = {}, permissions = { modules: [] }, mfa = {} } = {}) => {
+module.exports = fp(async (fastify, { memberships = {}, pendingMembers = {}, tenantPermissions = {}, roles = {}, orgs = {}, profiles = {}, permissions = { modules: [] }, mfa = {} } = {}) => {
   const listOf = userId => memberships[String(userId)] || [];
   const sources = new Map();
   const listeners = new Set();
 
-  const membersOf = tenantId => Object.entries(memberships).flatMap(([userId, items]) => items.filter(item => item.tenantId === String(tenantId)).map(item => Object.assign({ userId }, item)));
+  const linkedMembersOf = tenantId =>
+    Object.entries(memberships).flatMap(([userId, items]) => items.filter(item => item.tenantId === String(tenantId)).map(item => Object.assign({ userId }, item)));
+  const unboundMembersOf = tenantId => (pendingMembers[String(tenantId)] || []).map(item => Object.assign({ userId: null, tenantId: String(tenantId) }, item));
+  const membersOf = tenantId => [...linkedMembersOf(tenantId), ...unboundMembersOf(tenantId)];
   const tenantName = tenantId => membersOf(tenantId)[0]?.name || tenantId;
   const roleIdOf = (tenantId, code) => (roles[tenantId] || []).find(role => role.code === code)?.id || null;
   const deletedTenants = new Set();
-  const tenantIds = () => [...new Set([...Object.keys(tenantPermissions), ...Object.values(memberships).flatMap(items => items.map(item => String(item.tenantId)))])].filter(id => !deletedTenants.has(id));
+  const tenantIds = () =>
+    [...new Set([...Object.keys(tenantPermissions), ...Object.keys(pendingMembers), ...Object.values(memberships).flatMap(items => items.map(item => String(item.tenantId)))])].filter(
+      id => !deletedTenants.has(id)
+    );
 
   const ns = {
     memberships,
@@ -60,7 +67,9 @@ module.exports = fp(async (fastify, { memberships = {}, tenantPermissions = {}, 
           const rows = membersOf(where.tenantId).map(item => ({
             id: item.id,
             userId: item.userId,
-            name: item.memberName || `成员 ${item.userId}`,
+            name: item.memberName || item.name || (item.userId != null ? `成员 ${item.userId}` : `成员 ${item.id}`),
+            email: item.email || null,
+            phone: item.phone || null,
             avatar: item.avatar || null,
             status: item.status || 'open',
             roles: (item.roles || []).map(code => roleIdOf(where.tenantId, code)).filter(Boolean),

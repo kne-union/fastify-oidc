@@ -31,14 +31,18 @@ module.exports = fp(async (fastify, { permissions = { modules: [] } } = {}) => {
     ['logo', 'company'].forEach(key => snapshot.tenant[key] !== undefined && (tenant[key] = snapshot.tenant[key]));
     if (snapshot.enabled) {
       Object.assign(tenant, { permissions: snapshot.permissions, roles: snapshot.roles, orgs: snapshot.orgs, members: snapshot.members });
-      tenant.members.forEach(member => !defaults.has(member.userId) && defaults.set(member.userId, tenant.id));
+      tenant.members.forEach(member => {
+        if (member.userId != null && member.userId !== '' && !defaults.has(String(member.userId))) {
+          defaults.set(String(member.userId), tenant.id);
+        }
+      });
     }
     return tenant;
   };
 
   const getTenantUserInfo = async ({ id, tenantId }) => {
     const tenant = tenants.get(tenantId || defaults.get(String(id)));
-    const member = tenant?.status === 'open' && tenant.members.find(item => item.userId === String(id));
+    const member = tenant?.status === 'open' && tenant.members.find(item => item.userId != null && String(item.userId) === String(id));
     if (!member) {
       throw new Error('defaultTenantNotSet');
     }

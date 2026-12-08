@@ -27,9 +27,13 @@ module.exports = ({ fastify, options, serviceClient, userMirror }) => {
     }
   };
 
-  // 成员关联的是镜像用户：先确保镜像存在；宿主租户内没有单独头像时用镜像用户已拷到本地的头像
+  // 已绑定宿主账号的成员先确保镜像用户存在；未绑定（userId 为空）只同步租户用户，不建镜像
   const mirrorMembers = async members => {
     for (const member of members) {
+      if (member.userId == null || member.userId === '') {
+        member.userAvatar = null;
+        continue;
+      }
       try {
         const user = await userMirror.ensure(String(member.userId));
         member.userAvatar = user.avatar || null;

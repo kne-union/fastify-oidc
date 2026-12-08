@@ -253,13 +253,12 @@ module.exports = ({ fastify, options }) => {
     return snapshot;
   };
 
-  // 只同步已关联账号的成员（未加入的邀请没有 userId，子应用无法建立镜像用户）
+  // 按宿主租户用户 id 全量同步成员；userId 可为空（Excel/手动新建尚未加入账号），子应用以 sourceId=id 落托管租户用户，有账号时再镜像
   const listTenantMembers = async ({ tenantId, currentPage = 1, perPage = 200 }) => {
     const { models } = tenant();
-    const { Op } = fastify.sequelize.Sequelize;
     const roleCodes = new Map((await models.role.findAll({ where: { tenantId } })).map(plain).map(role => [String(role.id), role.code || `role-${role.id}`]));
     const { rows, count } = await models.user.findAndCountAll({
-      where: { tenantId, userId: { [Op.ne]: null } },
+      where: { tenantId },
       offset: perPage * (currentPage - 1),
       limit: perPage,
       order: [['createdAt', 'ASC']]
@@ -267,7 +266,7 @@ module.exports = ({ fastify, options }) => {
     return {
       pageData: rows.map(plain).map(member => ({
         id: String(member.id),
-        userId: String(member.userId),
+        userId: member.userId != null ? String(member.userId) : null,
         name: member.name,
         email: member.email,
         phone: member.phone,

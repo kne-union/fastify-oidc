@@ -569,7 +569,7 @@ oidc-provider 的交互地址，303 跳转到 `${ORIGIN}${interactionPage}?uid={
 | `GET /api/oidc/service/tenant-list?userId=&app=` | `tenant:read` | 用户可用租户 `{ list: [{ tenantId, tenantUserId, name, logo, companyName }], defaultTenantId }`；传 `app` 时只含已开通该应用的租户 |
 | `POST /api/oidc/service/app/register` | `app:register` | 子应用注册，参数见下；`code` 已被其他 client 注册时返回 403；返回 `{ code, status, permissionsHash, changed }` |
 | `GET /api/oidc/service/tenant-snapshot?tenantId=&app=` | `tenant:sync` | 租户快照，见下 |
-| `GET /api/oidc/service/tenant-members?tenantId=&app=&currentPage=1&perPage=200` | `tenant:sync` | 成员分页 `{ pageData: [{ id, userId, name, email, phone, avatar, status, roleCodes, tenantOrgIds }], totalCount, fileUrls }`，只含已关联账号的成员；未开通时为空；`fileUrls` 为本页成员头像 `{ 宿主文件 id: 下载地址 }` |
+| `GET /api/oidc/service/tenant-members?tenantId=&app=&currentPage=1&perPage=200` | `tenant:sync` | 成员分页 `{ pageData: [{ id, userId, name, email, phone, avatar, status, roleCodes, tenantOrgIds }], totalCount, fileUrls }`，按宿主租户用户 id 全量返回（含尚未绑定账号、`userId` 为 null 的成员）；未开通时为空；`fileUrls` 为本页成员头像 `{ 宿主文件 id: 下载地址 }` |
 
 带 `app` 参数的接口只接受注册该应用的 serviceClient 调用，其他 client 返回 403。
 
@@ -944,7 +944,7 @@ JWT 的标准 `iat` 只有秒精度，同一秒内「先撤销、后签发」与
   ↓ 管理员在租户权限中勾选 apps:<code>（即开通）
 交互 / 签发 token：子应用 client 只列出已开通的租户；token permissions 只含 apps:<code>: 下的权限并去前缀
   ↓ independent：tenant.onChange（防抖）→ POST tenantSyncUri（tenant_sync_token）
-子应用 /api/oidc/tenant-sync → 回拉 tenant-snapshot + tenant-members（分页）→ userMirror.ensure → managed.applySnapshot
+子应用 /api/oidc/tenant-sync → 回拉 tenant-snapshot + tenant-members（分页）→ 有 userId 时 userMirror.ensure → managed.applySnapshot（以成员 id 为 sourceId，允许 userId 为空）
 ```
 
 > **关键设计**：子应用的权限 code 在宿主侧统一加 `apps:<code>:` 前缀，模块 code `apps:<code>` 本身就是租户开关；下发给子应用时去掉前缀，子应用代码仍写自己的 code。新租户默认不开通任何子应用。
@@ -958,7 +958,7 @@ independent 模式的同步范围（以宿主为准，全部只读）：
 | 角色与角色权限 | 按 code 对应；宿主删除的非系统角色置为 `closed` |
 | 组织架构 | 按层级先父后子写入，`parentId`、负责人映射为本地 id；宿主删除的组织置为 `closed` |
 | 公司信息 | 全称、logo、行业、banner、团队介绍、发展历程等整体覆盖 |
-| 成员 | `userId` 为宿主用户 id（即镜像用户），多组织、角色按映射整体替换；头像优先用宿主租户内的头像，没有时用镜像用户的头像；宿主删除的成员置为 `closed` |
+| 成员 | 以宿主租户用户 `id` 为 `sourceId` 落库；`userId` 有值时为宿主账号 id（并镜像用户），无值时只同步租户用户资料；多组织、角色按映射整体替换；头像优先用宿主租户内的头像，没有且已绑定时用镜像用户头像；宿主删除的成员置为 `closed` |
 
 - **图片**：租户 logo、公司信息中的图片、成员头像按宿主给出的地址下载，经 `uploadFromUrl` 存入子应用自己的文件库，写入本地文件 id；`宿主文件 id → 本地文件 id` 记在 `tenant.options.managedBy.files`，宿主文件不变且本地文件仍在时不再下载；下载失败的图片置空，下次同步重试。子应用没有文件库时保留宿主文件 id。
 - 托管租户的标记、写拦截和快照写入由 fastify-tenant 提供（`tenant.options.managedBy`、`services.managed.applySnapshot`），子应用不能修改托管租户下的任何数据，也不能在其下补充本地部门或接入第三方组织同步。

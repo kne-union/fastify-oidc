@@ -87,6 +87,9 @@ describe('@kne/fastify-oidc 应用中心与子应用租户', function () {
               { id: 'tu-b', tenantId: 'tenant-b', name: '租户 B', roles: ['admin'], permissions: ['order:read'] }
             ]
           },
+          pendingMembers: {
+            'tenant-a': [{ id: 'tu-pending', memberName: '待加入员工', email: 'pending@test.com', orgIds: ['org-root'], status: 'open' }]
+          },
           tenantPermissions,
           roles: { 'tenant-a': [{ id: 'role-admin', code: 'admin', name: '管理员', type: 'system', status: 'open', permissions: ['order:read', 'apps:crm:order:view', 'apps:erp:stock:view'] }] },
           orgs: {
@@ -248,11 +251,16 @@ describe('@kne/fastify-oidc 应用中心与子应用租户', function () {
       ['org-sales', 'org-root', 'tu-a'],
       ['org-root', null, null]
     ]);
-    expect(local.members).to.have.length(1);
-    expect(local.members[0]).to.include({ id: 'tu-a', userId: '3001', status: 'open' });
-    expect(local.members[0].roleCodes).to.deep.equal(['admin']);
-    expect(local.members[0].tenantOrgIds).to.deep.equal(['org-sales']);
+    expect(local.members).to.have.length(2);
+    const linked = local.members.find(item => item.id === 'tu-a');
+    const pending = local.members.find(item => item.id === 'tu-pending');
+    expect(linked).to.include({ id: 'tu-a', userId: '3001', status: 'open' });
+    expect(linked.roleCodes).to.deep.equal(['admin']);
+    expect(linked.tenantOrgIds).to.deep.equal(['org-sales']);
+    expect(pending).to.include({ id: 'tu-pending', userId: null, status: 'open', name: '待加入员工', email: 'pending@test.com' });
+    expect(pending.tenantOrgIds).to.deep.equal(['org-root']);
     expect((await erp.fastify.account.models.user.findByPk('3001')).nickname).to.equal('赵六');
+    expect(await erp.fastify.account.models.user.findByPk('null')).to.equal(null);
   });
 
   it('independent mode: tenant logo, company images and member avatars are copied into the local file store', async () => {
@@ -267,7 +275,7 @@ describe('@kne/fastify-oidc 应用中心与子应用租户', function () {
     expect(local.company.banners.map(contentOf)).to.deep.equal(['banner', undefined]);
     expect(local.company.banners[1]).to.equal(null);
     expect(contentOf(local.company.teamDescription[0].avatar)).to.equal('member-avatar');
-    expect(local.members[0].avatar).to.equal(files['h-member-avatar']);
+    expect(local.members.find(item => item.id === 'tu-a').avatar).to.equal(files['h-member-avatar']);
 
     const uploads = stats.uploads;
     await erp.fastify.oidc.tenantSync.sync('tenant-a');

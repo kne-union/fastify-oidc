@@ -29,7 +29,7 @@ npm i --save @kne/fastify-oidc
 
 > **关键设计**：业务代码只依赖 `fastify.oidc.authenticate.*` 填充的 `request.user`（以及兼容字段 `request.userInfo` / `request.authenticatePayload` / `request.tenantUserInfo`），从 standalone 切换到 central 只需改环境变量。
 
-> **MCP**：本包 HTTP 接口 schema 均带 `'x-mcp-deny': true`，配合 `@kne/fastify-mcp` 后不会进入 MCP catalog / allowlist；亦可使用导出的 `withMcpDeny`。
+> **MCP**：本包 HTTP 接口与 `/oidc` 协议挂载 schema 均带 `'x-mcp-deny': true`，配合 `@kne/fastify-mcp` 后不会进入 MCP catalog / allowlist；亦可使用导出的 `withMcpDeny`。
 
 #### 核心架构与流程
 

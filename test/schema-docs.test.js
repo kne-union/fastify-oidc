@@ -51,6 +51,10 @@ describe('@kne/fastify-oidc 接口文档', function () {
       if (!(schema.tags && schema.tags.length)) missing.push(`${name} tags`);
       if (!schema.summary) missing.push(`${name} summary`);
       if (!NON_JSON_ROUTES.includes(route.url) && !(schema.response && schema.response[200] && schema.response[200].description)) missing.push(`${name} response`);
+      // 业务/管理 JSON 接口须声明不对 MCP 开放；协议原样转发路由在 NON_JSON_ROUTES
+      if (!NON_JSON_ROUTES.includes(route.url) && schema.tags && schema.tags.length && schema['x-mcp-deny'] !== true) {
+        missing.push(`${name} x-mcp-deny`);
+      }
       checkProps(`${name} body`, schema.body);
       checkProps(`${name} query`, schema.querystring || schema.query);
       checkProps(`${name} params`, schema.params);

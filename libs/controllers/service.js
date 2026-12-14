@@ -4,6 +4,7 @@ const { pick } = require('lodash');
 const { createError } = require('../utils/intl');
 const { collectTenantImages } = require('../utils/tenant-images');
 const { str, num, bool, any, list, obj, success, tenantList } = require('../schema/response');
+const { withMcpDeny } = require('../utils/mcp-deny');
 
 const { NotFound, Forbidden } = httpErrors;
 
@@ -54,7 +55,7 @@ module.exports = fp(async (fastify, options) => {
     `${options.prefix}/service/user`,
     {
       onRequest: [authenticate.client('user:read')],
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '获取用户资料',
         description: `${SERVICE_HINT}，需要 user:read scope。用户不存在返回 404`,
@@ -76,7 +77,7 @@ module.exports = fp(async (fastify, options) => {
             isSuperAdmin: bool('是否为平台超级管理员；账号插件不支持判断时不返回')
           }
         })
-      }
+      })
     },
     wrap(async request => {
       const { identity } = getIdp();
@@ -119,7 +120,7 @@ module.exports = fp(async (fastify, options) => {
     `${options.prefix}/service/tenant-user`,
     {
       onRequest: [authenticate.client('tenant:read')],
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '获取用户在租户内的身份、角色与权限',
         description: `${SERVICE_HINT}，需要 tenant:read scope。用户不是该租户成员（或租户未开通该应用）返回 404`,
@@ -138,7 +139,7 @@ module.exports = fp(async (fastify, options) => {
             tenant: any('租户信息')
           })
         )
-      }
+      })
     },
     wrap(async request => {
       assertTenantEnabled();
@@ -159,13 +160,13 @@ module.exports = fp(async (fastify, options) => {
     `${options.prefix}/service/tenant-list`,
     {
       onRequest: [authenticate.client('tenant:read')],
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '用户可用租户列表',
         description: `${SERVICE_HINT}，需要 tenant:read scope。传 app 且应用已停用时返回空列表`,
         query: { type: 'object', required: ['userId'], properties: Object.assign({ userId: { type: 'string', description: '用户 ID' } }, appQuery) },
         response: success('可用租户列表', tenantList)
-      }
+      })
     },
     wrap(async request => {
       assertTenantEnabled();
@@ -181,7 +182,7 @@ module.exports = fp(async (fastify, options) => {
     `${options.prefix}/service/app/register`,
     {
       onRequest: [authenticate.client('app:register')],
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '子应用注册权限树到应用中心',
         description: `${SERVICE_HINT}，需要 app:register scope。同一 code 只能由首次注册的服务 client 更新；已删除的应用重新注册时恢复启用`,
@@ -208,7 +209,7 @@ module.exports = fp(async (fastify, options) => {
             changed: bool('权限树是否有变化（新注册、恢复或权限树变更）')
           }
         })
-      }
+      })
     },
     wrap(async request => services.app.register(Object.assign({}, request.body, { serviceClientId: request.user.clientId })))
   );
@@ -217,7 +218,7 @@ module.exports = fp(async (fastify, options) => {
     `${options.prefix}/service/tenant-snapshot`,
     {
       onRequest: [authenticate.client('tenant:sync')],
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '租户快照（基本信息、租户权限、角色、组织），供 independent 子应用接管',
         description: `${SERVICE_HINT}，需要 tenant:sync scope。id 均为宿主侧 id；租户未开通应用时 enabled=false 且不返回权限、角色、组织；宿主已删除租户时 removed=true`,
@@ -264,7 +265,7 @@ module.exports = fp(async (fastify, options) => {
             fileUrls: obj('快照中图片文件的下载地址：{ 宿主文件 id: 地址 }，解析不到的不返回；租户已删除时不返回')
           }
         })
-      }
+      })
     },
     wrap(async request => {
       assertTenantEnabled();
@@ -281,7 +282,7 @@ module.exports = fp(async (fastify, options) => {
     `${options.prefix}/service/tenant-members`,
     {
       onRequest: [authenticate.client('tenant:sync')],
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '租户成员分页（含角色 code 与所属组织），供 independent 子应用接管',
         description: `${SERVICE_HINT}，需要 tenant:sync scope。按宿主租户用户 id 返回成员（含尚未绑定账号、userId 为空的成员），按加入时间正序；应用停用或租户未开通时返回空列表`,
@@ -319,7 +320,7 @@ module.exports = fp(async (fastify, options) => {
             fileUrls: obj('头像下载地址：{ 宿主文件 id: 地址 }；返回空列表时不返回')
           }
         })
-      }
+      })
     },
     wrap(async request => {
       assertTenantEnabled();

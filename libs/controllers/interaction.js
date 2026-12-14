@@ -1,6 +1,7 @@
 const fp = require('fastify-plugin');
 const { str, any, obj, success } = require('../schema/response');
 const { MESSAGE_SCOPE } = require('../utils/intl');
+const { withMcpDeny } = require('../utils/mcp-deny');
 
 module.exports = fp(async (fastify, options) => {
   const { services, translator, idp } = fastify[options.name];
@@ -46,12 +47,12 @@ module.exports = fp(async (fastify, options) => {
   fastify.get(
     base,
     {
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '交互入口，跳转到前端登录交互页',
         description: '303 重定向到前端交互页。cookie 有效且与 uid 匹配时带 uid；会话已失效或不匹配时不带 uid、改带 error=interaction_expired，由前端重新发起登录，避免落入死会话页',
         params
-      }
+      })
     },
     async (request, reply) => {
       const target = new URL(options.interactionPage, options.runtime.origin);
@@ -68,7 +69,7 @@ module.exports = fp(async (fastify, options) => {
   fastify.get(
     `${base}/details`,
     {
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '获取当前交互详情（步骤、client、用户、可选租户）',
         description: HINT,
@@ -115,7 +116,7 @@ module.exports = fp(async (fastify, options) => {
             })
           }
         })
-      }
+      })
     },
     wrap(async (request, reply) => services.interaction.details({ request, reply, uid: request.params.uid }))
   );
@@ -123,7 +124,7 @@ module.exports = fp(async (fastify, options) => {
   fastify.post(
     `${base}/login`,
     {
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '账号密码登录',
         description: `仅 login 步骤可调用，${HINT}。账号状态不允许登录时只返回 status，否则返回 redirectTo`,
@@ -146,7 +147,7 @@ module.exports = fp(async (fastify, options) => {
             status: any('账号状态，仅在账号不允许登录（如未激活、已禁用）时返回')
           }
         })
-      }
+      })
     },
     wrap(async (request, reply) => {
       const { remember, ...credentials } = request.body;
@@ -157,14 +158,14 @@ module.exports = fp(async (fastify, options) => {
   fastify.post(
     `${base}/tenant`,
     {
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '选择租户',
         description: `仅 tenant 步骤可调用，${HINT}。租户不在用户可用列表中返回 400`,
         params,
         body: { type: 'object', required: ['tenantId'], properties: { tenantId: { type: 'string', description: '选择的租户 ID（来自交互详情的 tenants.list）' } } },
         response: redirect('选择成功')
-      }
+      })
     },
     wrap(async (request, reply) => services.interaction.selectTenant({ request, reply, uid: request.params.uid, tenantId: request.body.tenantId }))
   );
@@ -172,7 +173,7 @@ module.exports = fp(async (fastify, options) => {
   fastify.post(
     `${base}/mfa/send`,
     {
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '发送 MFA 短信验证码',
         description: `仅 mfa 步骤可调用，${HINT}。验证码发到账号绑定的手机号，只在本次交互内有效；发送间隔内重复调用返回 400。账号没有手机号时以 access_denied 结束交互并返回 redirectTo`,
@@ -186,7 +187,7 @@ module.exports = fp(async (fastify, options) => {
             redirectTo: str('账号没有手机号、交互已结束时前端需要跳转的地址')
           }
         })
-      }
+      })
     },
     wrap(async (request, reply) => services.interaction.mfaSend({ request, reply, uid: request.params.uid }))
   );
@@ -194,14 +195,14 @@ module.exports = fp(async (fastify, options) => {
   fastify.post(
     `${base}/mfa/verify`,
     {
-      schema: {
+      schema: withMcpDeny({
         tags,
         summary: '校验 MFA 短信验证码',
         description: `仅 mfa 步骤可调用，${HINT}。验证码错误、过期或错误次数过多返回 400，错误次数过多后需重新发送；通过后返回 redirectTo，id_token 的 amr 会包含 sms、mfa`,
         params,
         body: { type: 'object', required: ['code'], properties: { code: { type: 'string', description: '短信验证码' } } },
         response: redirect('验证通过')
-      }
+      })
     },
     wrap(async (request, reply) => services.interaction.mfaVerify({ request, reply, uid: request.params.uid, code: request.body.code }))
   );
@@ -209,7 +210,7 @@ module.exports = fp(async (fastify, options) => {
   fastify.post(
     `${base}/confirm`,
     {
-      schema: { tags, summary: '确认授权（consent）', description: `仅 consent 步骤可调用，${HINT}。授予本次申请缺少的 scope 与资源权限`, params, response: redirect('授权成功') }
+      schema: withMcpDeny({ tags, summary: '确认授权（consent）', description: `仅 consent 步骤可调用，${HINT}。授予本次申请缺少的 scope 与资源权限`, params, response: redirect('授权成功') })
     },
     wrap(async (request, reply) => services.interaction.confirm({ request, reply, uid: request.params.uid }))
   );
@@ -217,7 +218,7 @@ module.exports = fp(async (fastify, options) => {
   fastify.post(
     `${base}/abort`,
     {
-      schema: { tags, summary: '取消登录', description: `${HINT}。以 access_denied 结束授权流程，client 会收到错误回调`, params, response: redirect('已取消') }
+      schema: withMcpDeny({ tags, summary: '取消登录', description: `${HINT}。以 access_denied 结束授权流程，client 会收到错误回调`, params, response: redirect('已取消') })
     },
     wrap(async (request, reply) => services.interaction.abort({ request, reply, uid: request.params.uid }))
   );

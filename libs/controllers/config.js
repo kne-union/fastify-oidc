@@ -1,5 +1,6 @@
 const fp = require('fastify-plugin');
 const { str, bool, success } = require('../schema/response');
+const { withMcpDeny } = require('../utils/mcp-deny');
 
 /**
  * 前端登录方式发现：免登录，只返回公开信息，不能包含任何密钥。
@@ -12,7 +13,7 @@ module.exports = fp(async (fastify, options) => {
   fastify.get(
     `${options.prefix}/config`,
     {
-      schema: {
+      schema: withMcpDeny({
         tags: ['OIDC-配置'],
         summary: '获取前端登录配置（免登录）',
         description: '前端据此决定登录方式（发起 OIDC 授权的 issuer、client_id、resource），只包含公开信息；多平台时含 platforms',
@@ -30,7 +31,7 @@ module.exports = fp(async (fastify, options) => {
             }
           }
         })
-      }
+      })
     },
     async request => {
       const platforms = oidc().platforms ? oidc().platforms.publicList() : [];

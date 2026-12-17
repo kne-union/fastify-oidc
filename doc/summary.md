@@ -11,7 +11,7 @@
 
 > **关键设计**：业务代码只依赖 `fastify.oidc.authenticate.*` 填充的 `request.user`（以及兼容字段 `request.userInfo` / `request.authenticatePayload` / `request.tenantUserInfo`），从 standalone 切换到 central 只需改环境变量。
 
-> **MCP**：本包 HTTP 接口与 `/oidc` 协议挂载 schema 均带 `'x-mcp-deny': true`，配合 `@kne/fastify-mcp` 后不会进入 MCP catalog / allowlist；亦可使用导出的 `withMcpDeny`。
+> **MCP**：本包 HTTP 接口与 `/oidc` 协议挂载 schema 均带 `'x-mcp-deny': true`，配合 `@kne/fastify-mcp` 后不会进入 MCP catalog / allowlist。
 
 ### 核心架构与流程
 
@@ -71,20 +71,35 @@ client 只能申请 `allowedResources` 中的资源；子项目 token 的 `aud` 
 
 token 中的租户相关 claim 以命名空间为前缀（默认 `${ORIGIN}/`，central 模式为 issuer 的 origin）：`tenant_id`、`tenant_user_id`、`roles`、`permissions`（按资源服务 `includePermissions` 决定是否携带）。
 
-#### 租户短信 MFA
+#### 应用级 MFA
 
-租户在 fastify-tenant 的 MFA 设置（`/api/tenant/mfa-setting`）中开启后，`tenant` 之后会出现 `mfa` 步骤，前端调用 `mfa/send` 发码、`mfa/verify` 校验：
+与租户 MFA 分开。`all` 在登录后、选租户前出现 `app_mfa`。`admin` 不在登录或进入租户时出现，而是在调用超级管理员接口（`authenticate.admin`）时检查；未在有效期内完成则返回 `appMfaRequired`，前端用 `acr_values=app_mfa` 重新授权。验证器密钥、恢复码和本机凭证按账号存在 OIDC，租户 MFA 再开启时直接复用，不用登记第二次。
+
+| 环境变量 | 默认 | 说明 |
+|----------|------|------|
+| `OIDC_APP_MFA` | `off` | `off` 关闭，`admin` 调用超级管理员接口时检查，`all` 登录后全部账号检查 |
+| `OIDC_APP_MFA_METHODS` | `sms,email,totp,webauthn` | 允许的方式。`webauthn` 对应浏览器 `navigator.credentials`（本机密码 / Touch ID / Windows Hello） |
+| `OIDC_APP_MFA_MAX_AGE` | `86400` | 距上次应用级验证的秒数，超过后必须重新验证，与是否退出登录无关。未设置或 `0` 使用 `86400` |
+| `OIDC_APP_MFA_ISSUER` | `OIDC_APP_NAME` 或 `OIDC` | 验证器二维码上的名称 |
+
+`admin` 只认 `identity.isSuperAdmin`，并且只拦超级管理员接口，进入租户不要求。检查函数不存在或抛错时不要求应用级 MFA。通过后 id_token 的 `amr` 追加具体方式（验证器记为 `otp`）以及 `app_mfa`，不会写成 `mfa`，因此不会让租户 MFA 被跳过。
+
+首次绑定验证器，或第一次登记本机验证且账号还没有恢复码时，接口只返回 8 组明文恢复码，登录先不结束。这 8 组同时给验证器和本机验证当备用：其中一组可以代替动态码或本机验证（`method=recovery`）。恢复码校验通过后登录先不结束，由用户选择直接进入（`recovery/enter`）或先重新绑定；重新绑定验证器确认后仍要保存新的恢复码。前端应让用户下载 `recovery-codes.txt`，并可以重新生成。重新生成会立刻作废上一批，已经下载的文件也失效。用户确认保存后调用 `recovery/continue`（`method` 为 `totp` 或 `webauthn`）才完成本次 MFA。再登记第二台设备、或账号已经有恢复码时，不再返回明文。
+
+#### 租户 MFA
+
+租户在 fastify-tenant 的 MFA 设置（`/api/tenant/mfa-setting`）中开启后，`tenant` 之后会出现 `mfa` 步骤。`methods` 可以是 `sms`、`email`、`totp`、`webauthn`，默认仍是 `['sms']`。只允许短信时，前端调用 `mfa/send` 发码、`mfa/verify` 校验：
 
 | 情况 | 行为 |
 |------|------|
 | 租户未开启 MFA，或宿主 fastify-tenant 版本没有 MFA 设置 | 跳过 |
-| 本会话距上次 MFA 验证未超过租户的 `maxAge`（秒） | 跳过（同一会话切到另一个开启 MFA 的租户时，按该租户的 `maxAge` 判断） |
-| 超过 `maxAge` 或从未验证 | 前端展示短信验证（`prompt=none` 时返回 `interaction_required`） |
-| 账号没有手机号 | `mfa/send` 以 `access_denied` 结束授权，需管理员先给账号绑定手机号 |
+| 距上次 MFA 验证未超过该租户的 `maxAge`（秒） | 跳过。与是否退出登录无关；切到另一个开启 MFA 的租户时，按该租户的 `maxAge` 判断。`0` 按默认 `86400` |
+| 超过 `maxAge` 或从未验证 | 要求完成本次验证后才能进入（`prompt=none` 时返回 `interaction_required`）。只允许短信时自动发短信 |
+| 只允许短信且账号没有手机号 | `mfa/send` 以 `access_denied` 结束授权 |
 
 - 验证码通过 fastify-account 的 `sendVerificationCode` 发送（`type` 默认 `6`），宿主的 `sendMessage` 必须处理该类型的短信，否则验证码发不出去
 - 验证码绑定交互、只能使用一次，错误 5 次锁定，60 秒内不能重发（可通过 `mfa` 选项调整）
-- 通过后 id_token 的 `amr` 为 `['pwd', 'sms', 'mfa']`，RP 可据此判断；已签发的 refresh_token 不受之后开启的 MFA 影响
+- 只允许短信并通过后，id_token 的 `amr` 为 `['pwd', 'sms', 'mfa']`。邮箱记 `email`，验证器记 `otp`，本机验证记 `webauthn`，最后都带 `mfa`
 
 #### 令牌撤销
 
@@ -156,6 +171,10 @@ fastify.register(require('@kne/fastify-file-manager'), {
 | `OIDC_IS_MAIN` | 否 | `true` 表示主系统（子项目以本项目为 IdP），前端登录页据此不显示 SSO 入口 |
 | `OIDC_KEY_SECRET` | 是（standalone） | 加密签名私钥与 client_secret 的密钥，未配置时使用不安全的默认值并告警 |
 | `OIDC_COOKIE_SECRET` | 否 | 交互 cookie 签名密钥，默认由 `OIDC_KEY_SECRET` 派生 |
+| `OIDC_APP_MFA` | 否 | 应用级 MFA：`off`（默认）/ `admin` / `all` |
+| `OIDC_APP_MFA_METHODS` | 否 | 应用级 MFA 方式，默认 `sms,email,totp,webauthn` |
+| `OIDC_APP_MFA_MAX_AGE` | 否 | 应用级 MFA 有效期（秒），默认 `86400`。超过后必须重新验证，与登录状态无关；`0` 仍用 `86400` |
+| `OIDC_APP_MFA_ISSUER` | 否 | 验证器发行方名称，默认应用名 |
 
 `fastify.sequelize.sync()` 完成后 IdP 才会初始化（生成密钥、写入默认 client / 资源服务），此前访问 `/oidc/*` 返回 503；需要等待时可 `await fastify.oidc.whenReady()`。
 

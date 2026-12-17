@@ -1,6 +1,6 @@
 {
   "name": "@kne/fastify-oidc",
-  "version": "0.1.24",
+  "version": "0.1.25",
   "description": "基于 oidc-provider 的 Fastify OIDC 认证插件，支持 standalone / central 多项目单点登录、租户与跨项目令牌",
   "main": "index.js",
   "scripts": {
@@ -75,6 +75,7 @@
   },
   "dependencies": {
     "@kne/fastify-intl": "^0.1.5",
+    "@simplewebauthn/server": "^9.0.3",
     "http-errors": "^2.0.1",
     "jose": "^6.2.12",
     "lodash": "^4.18.1",

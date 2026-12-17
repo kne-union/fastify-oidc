@@ -21,6 +21,7 @@ describe('@kne/fastify-oidc 租户短信 MFA', function () {
   let app, as, clientId, redirectUri, audience, mfa;
 
   const lastCode = () => app.fastify.account.sentCodes[app.fastify.account.sentCodes.length - 1];
+  const clearMfa = accountId => app.fastify.oidc.models.sessionMfa.destroy({ where: { accountId } });
 
   // mfaHandler(base, details) 自定义 mfa 步骤，默认发码后用正确验证码通过
   const interaction = (browser, { credentials, tenantId, mfaHandler } = {}) => {
@@ -101,6 +102,7 @@ describe('@kne/fastify-oidc 租户短信 MFA', function () {
   });
 
   it('开启 MFA 的租户必须短信验证，通过后 amr 含 sms / mfa 且 auth_time 不变', async () => {
+    await clearMfa('2001');
     const first = await loginAs({ credentials: zhangsan, tenantId: 'tenant-b', extra: { max_age: '3600' } });
     const authTime = decodeJwt(first.tokens.id_token).auth_time;
     expect(authTime).to.be.a('number');
@@ -131,23 +133,21 @@ describe('@kne/fastify-oidc 租户短信 MFA', function () {
   });
 
   it('maxAge 内同一会话复用验证结果（含切换到另一个开启 MFA 的租户），超过后重新要求验证', async () => {
+    await clearMfa('2001');
     const { browser, onInteraction } = await loginAs({ credentials: zhangsan, tenantId: 'tenant-a' });
     expect(onInteraction.steps).to.deep.equal(['login', 'tenant', 'mfa']);
     const reuse = await loginAs({ browser, extra: { tenant_id: 'tenant-c' } });
     expect(reuse.onInteraction.steps).to.deep.equal([]);
     expect(tenantIdOf(reuse.tokens)).to.equal('tenant-c');
 
-    mfa['tenant-c'].maxAge = 0;
-    try {
-      const expired = await loginAs({ browser, extra: { tenant_id: 'tenant-c' } });
-      expect(expired.onInteraction.steps).to.deep.equal(['mfa']);
-      expect(tenantIdOf(expired.tokens)).to.equal('tenant-c');
-    } finally {
-      mfa['tenant-c'].maxAge = 3600;
-    }
+    await app.fastify.oidc.models.sessionMfa.update({ verifiedAt: new Date(Date.now() - 10 * 86400 * 1000) }, { where: { accountId: '2001' } });
+    const expired = await loginAs({ browser, extra: { tenant_id: 'tenant-c' } });
+    expect(expired.onInteraction.steps).to.deep.equal(['mfa']);
+    expect(tenantIdOf(expired.tokens)).to.equal('tenant-c');
   });
 
   it('未验证时 prompt=none 静默切到开启 MFA 的租户返回 interaction_required', async () => {
+    await clearMfa('2001');
     const { browser } = await loginAs({ credentials: zhangsan, tenantId: 'tenant-b' });
     const error = await loginAs({ browser, extra: { prompt: 'none', tenant_id: 'tenant-a' } }).catch(e => e);
     expect(error.error).to.equal('interaction_required');

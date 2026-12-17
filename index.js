@@ -91,6 +91,32 @@ module.exports = fp(
     );
     options.ttl = Object.assign({ accessToken: 10 * 60, idToken: 60 * 60, refreshToken: 14 * DAY, interaction: 10 * 60, session: 14 * DAY, grant: 14 * DAY }, options.ttl);
     options.mfa = Object.assign({ codeTTL: 5 * 60, maxAttempts: 5, resendInterval: 60, smsType: 6 }, options.mfa);
+    const appMfaMethods = ['sms', 'email', 'totp', 'webauthn'];
+    const appMfaInput = options.appMfa || {};
+    const parseAppMfaMethods = value => {
+      if (value === undefined || value === null || value === '') {
+        return appMfaMethods.slice();
+      }
+      const source = Array.isArray(value) ? value : String(value).split(',');
+      return [...new Set(source.map(item => String(item).trim()).filter(item => appMfaMethods.includes(item)))];
+    };
+    const parseAppMfaMaxAge = value => {
+      const number = Number(value);
+      // 0、空、非法都用默认 24 小时。有效期只表示距上次验证多久后要再验，不是「每次登录」或「每次授权」
+      if (!Number.isFinite(number) || number <= 0) {
+        return 86400;
+      }
+      return Math.floor(number);
+    };
+    const audience = appMfaInput.audience !== undefined ? appMfaInput.audience : env.OIDC_APP_MFA;
+    options.appMfa = {
+      audience: ['off', 'admin', 'all'].includes(audience) ? audience : 'off',
+      methods: parseAppMfaMethods(appMfaInput.methods !== undefined ? appMfaInput.methods : env.OIDC_APP_MFA_METHODS),
+      maxAge: parseAppMfaMaxAge(appMfaInput.maxAge !== undefined ? appMfaInput.maxAge : env.OIDC_APP_MFA_MAX_AGE),
+      issuer: appMfaInput.issuer || env.OIDC_APP_MFA_ISSUER || env.OIDC_APP_NAME || options.selfClient?.clientName || 'OIDC',
+      image: appMfaInput.image || env.OIDC_APP_MFA_IMAGE || '',
+      emailType: Number.isInteger(appMfaInput.emailType) ? appMfaInput.emailType : 7
+    };
     options.serviceClient = Object.assign({ clientId: env.OIDC_SERVICE_CLIENT_ID, clientSecret: env.OIDC_SERVICE_CLIENT_SECRET }, options.serviceClient);
     // 代码里的 app 作默认值（如 tenantMode），部署时宿主注入的环境变量优先；最终没有 code 视为未作为子应用部署
     const envApp = pickBy({ code: env.OIDC_APP_CODE, name: env.OIDC_APP_NAME, tenantMode: env.OIDC_APP_TENANT_MODE, tenantSyncUri: env.OIDC_APP_TENANT_SYNC_URI });
@@ -217,6 +243,3 @@ module.exports = fp(
     name: 'fastify-oidc'
   }
 );
-
-/** OpenAPI：`x-mcp-deny: true`，供宿主或其它插件声明不对 MCP 开放 */
-module.exports.withMcpDeny = require('./libs/utils/mcp-deny').withMcpDeny;

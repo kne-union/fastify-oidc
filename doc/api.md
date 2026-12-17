@@ -64,7 +64,17 @@
 
 `getAuthenticate` 默认：`*:manage` 返回 `[authenticate.user, authenticate.admin]`，其余返回 `[authenticate.user]`。
 
-`mfa` 默认值（租户短信 MFA，是否开启与有效期由 fastify-tenant 的租户 MFA 设置决定，见「租户短信 MFA」）：
+`appMfa` 默认值（应用级 MFA，见「应用级 MFA」）。代码传入的 `appMfa` 覆盖同名环境变量：
+
+| 键 | 默认值 | 说明 |
+|----|--------|------|
+| audience | `off` | `off` / `admin` / `all` |
+| methods | `['sms', 'email', 'totp', 'webauthn']` | 允许的方式 |
+| maxAge | `86400` | 距上次应用级验证的秒数，超过后必须重新验证，与是否退出登录无关。`0` 使用 `86400` |
+| issuer | 应用名或 `OIDC` | 验证器二维码上的名称 |
+| emailType | `7` | 邮箱验证码调用 `sendVerificationCode` 的 `type`，与短信的 `smsType` 分开 |
+
+`mfa` 默认值（租户 MFA 的验证码参数；是否开启、允许哪些方式、有效期由 fastify-tenant 的租户 MFA 设置决定，见「租户 MFA」）：
 
 | 键 | 默认值 | 说明 |
 |----|--------|------|

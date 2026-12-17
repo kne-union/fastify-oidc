@@ -2,18 +2,14 @@ const fp = require('fastify-plugin');
 const crypto = require('node:crypto');
 const httpErrors = require('http-errors');
 const { deriveKey } = require('../utils/crypto');
+const { maskEmail, maskPhone } = require('../utils/mask');
 const { createError } = require('../utils/intl');
 
 const { BadRequest } = httpErrors;
 
-const maskPhone = phone => {
-  const value = String(phone);
-  return value.length > 7 ? `${value.slice(0, 3)}****${value.slice(-4)}` : `****${value.slice(-2)}`;
-};
-
 /**
  * OIDC 交互中的短信 MFA：验证码绑定 interaction、只能用一次、限制错误次数和重发间隔；
- * 通过后按会话记录验证时间，供 mfa prompt 按租户 maxAge 判断是否复用
+ * 通过时间按账号保留。是否再验证只看距上次通过是否超过该租户的 maxAge，和这次有没有登录、退出无关。
  */
 module.exports = fp(async (fastify, options) => {
   const { models, services } = fastify[options.name];
@@ -21,6 +17,7 @@ module.exports = fp(async (fastify, options) => {
     return;
   }
   const { codeTTL, maxAttempts, resendInterval, smsType } = options.mfa;
+  const emailType = options.appMfa.emailType;
   const hmacKey = deriveKey(options.keyEncryptionSecret, 'mfa');
 
   const hashCode = (interactionUid, code) =>
@@ -35,12 +32,15 @@ module.exports = fp(async (fastify, options) => {
     return left.length === right.length && crypto.timingSafeEqual(left, right);
   };
 
-  const getSessionVerifiedAt = async ({ sessionUid, accountId }) => {
-    if (!sessionUid) {
+  const getSessionVerifiedAt = async ({ accountId }) => {
+    if (!accountId) {
       return null;
     }
-    const item = await models.sessionMfa.findOne({ where: { sessionUid } });
-    return item && item.accountId === String(accountId) ? item.verifiedAt : null;
+    const item = await models.sessionMfa.findOne({
+      where: { accountId: String(accountId) },
+      order: [['verifiedAt', 'DESC']]
+    });
+    return item ? item.verifiedAt : null;
   };
 
   const markSession = async ({ sessionUid, accountId, method }) => {
@@ -61,21 +61,29 @@ module.exports = fp(async (fastify, options) => {
 
   const getChallengeState = async ({ interactionUid }) => resendAfter(await models.mfaChallenge.findOne({ where: { interactionUid } }));
 
-  const sendCode = async ({ interactionUid, accountId, phone }) => {
+  const sendCode = async ({ interactionUid, accountId, phone, email, method = 'sms' }) => {
     const account = fastify[options.accountNamespace];
     if (typeof account?.services?.account?.sendVerificationCode !== 'function') {
       throw new Error('fastify-oidc: 短信 MFA 需要 @kne/fastify-account 提供 services.account.sendVerificationCode');
+    }
+    const target = method === 'email' ? email : phone;
+    if (!target) {
+      throw createError(BadRequest, method === 'email' ? 'mfaEmailRequired' : 'mfaPhoneRequired');
     }
     const existing = await models.mfaChallenge.findOne({ where: { interactionUid } });
     const wait = resendAfter(existing);
     if (wait > 0) {
       throw createError(BadRequest, 'mfaResendTooFrequent', { seconds: wait });
     }
-    const code = await account.services.account.sendVerificationCode({ name: phone, type: smsType, options: { purpose: 'mfa' } });
+    const code = await account.services.account.sendVerificationCode({
+      name: target,
+      type: method === 'email' ? emailType : smsType,
+      options: { purpose: method === 'email' ? 'mfa-email' : 'mfa' }
+    });
     const now = Date.now();
     const values = {
       accountId: String(accountId),
-      method: 'sms',
+      method,
       codeHash: hashCode(interactionUid, code),
       attempts: 0,
       status: 'pending',
@@ -87,7 +95,8 @@ module.exports = fp(async (fastify, options) => {
     } else {
       await models.mfaChallenge.create(Object.assign({ interactionUid }, values));
     }
-    return { phoneMasked: maskPhone(phone), expiresIn: codeTTL, resendAfter: resendInterval };
+    const common = { expiresIn: codeTTL, resendAfter: resendInterval };
+    return method === 'email' ? Object.assign({ emailMasked: maskEmail(target) }, common) : Object.assign({ phoneMasked: maskPhone(target) }, common);
   };
 
   const verifyCode = async ({ interactionUid, accountId, code }) => {

@@ -49,11 +49,12 @@ module.exports = ({ fastify, options }) => {
 
   const isSuperAdmin = async id => {
     const check = account().services.admin?.checkIsSuperAdmin;
-    if (!check) {
+    const predicate = check?.kneAppMfaOriginal || check;
+    if (!predicate) {
       return undefined;
     }
     try {
-      return (await check({ id })) === true;
+      return (await predicate({ id })) === true;
     } catch (e) {
       return undefined;
     }
@@ -167,7 +168,8 @@ module.exports = ({ fastify, options }) => {
     if (!mfa.enabled) {
       return { enabled: false };
     }
-    return { enabled: true, methods: mfa.methods?.length ? mfa.methods : ['sms'], maxAge: Math.max(Number(mfa.maxAge) || 0, 0) };
+    const maxAge = Number(mfa.maxAge);
+    return { enabled: true, methods: mfa.methods?.length ? mfa.methods : ['sms'], maxAge: Number.isFinite(maxAge) && maxAge > 0 ? Math.floor(maxAge) : 86400 };
   };
 
   const getTenantUserInfo = async ({ accountId, tenantId, appCode }) => {

@@ -1,6 +1,5 @@
 const fp = require('fastify-plugin');
 const { str, num, bool, any, list, obj, success, empty, pageResult, client, resourceServer, app, key } = require('../schema/response');
-const { withMcpDeny } = require('../utils/mcp-deny');
 
 const idSchema = { type: 'object', required: ['id'], properties: { id: { type: 'string', description: '记录 ID' } } };
 const listQuery = {
@@ -82,23 +81,23 @@ module.exports = fp(async (fastify, options) => {
       `${admin}/${path}/list`,
       {
         onRequest,
-        schema: withMcpDeny({ tags, summary: `${name}列表`, description: '分页查询，按创建时间倒序', query: listQuery, response: success(`${name}分页列表`, pageResult(name, item)) })
+        schema: { 'x-mcp-deny': true, tags, summary: `${name}列表`, description: '分页查询，按创建时间倒序', query: listQuery, response: success(`${name}分页列表`, pageResult(name, item)) }
       },
       wrap(async request => service().list(request.query))
     );
     fastify.get(
       `${admin}/${path}/detail`,
-      { onRequest, schema: withMcpDeny({ tags, summary: `${name}详情`, query: idSchema, response: success(`${name}详情`, Object.assign({}, item, { nullable: false })) }) },
+      { onRequest, schema: { 'x-mcp-deny': true, tags, summary: `${name}详情`, query: idSchema, response: success(`${name}详情`, Object.assign({}, item, { nullable: false })) } },
       wrap(async request => service().detail(request.query))
     );
     fastify.post(
       `${admin}/${path}/create`,
-      { onRequest, schema: withMcpDeny({ tags, summary: `创建${name}`, description: createDescription, body, response: success(`创建后的${name}`, Object.assign({}, item, { nullable: false })) }) },
+      { onRequest, schema: { 'x-mcp-deny': true, tags, summary: `创建${name}`, description: createDescription, body, response: success(`创建后的${name}`, Object.assign({}, item, { nullable: false })) } },
       wrap(async request => service().create(request.body))
     );
     fastify.post(
       `${admin}/${path}/save`,
-      { onRequest, schema: withMcpDeny({ tags, summary: `修改${name}`, description: saveDescription, body: Object.assign({}, body, { required: ['id'] }), response: empty('保存成功') }) },
+      { onRequest, schema: { 'x-mcp-deny': true, tags, summary: `修改${name}`, description: saveDescription, body: Object.assign({}, body, { required: ['id'] }), response: empty('保存成功') } },
       wrap(async request => {
         await service().save(request.body);
         return {};
@@ -106,7 +105,7 @@ module.exports = fp(async (fastify, options) => {
     );
     fastify.post(
       `${admin}/${path}/set-status`,
-      { onRequest, schema: withMcpDeny({ tags, summary: `启用 / 停用${name}`, description: `停用后该${name}不再参与 OIDC 授权`, body: statusBody, response: empty('设置成功') }) },
+      { onRequest, schema: { 'x-mcp-deny': true, tags, summary: `启用 / 停用${name}`, description: `停用后该${name}不再参与 OIDC 授权`, body: statusBody, response: empty('设置成功') } },
       wrap(async request => {
         await service().setStatus(request.body);
         return {};
@@ -114,7 +113,7 @@ module.exports = fp(async (fastify, options) => {
     );
     fastify.post(
       `${admin}/${path}/remove`,
-      { onRequest, schema: withMcpDeny({ tags, summary: `删除${name}`, description: `物理删除该${name}`, body: idSchema, response: empty('删除成功') }) },
+      { onRequest, schema: { 'x-mcp-deny': true, tags, summary: `删除${name}`, description: `物理删除该${name}`, body: idSchema, response: empty('删除成功') } },
       wrap(async request => {
         await service().remove(request.body);
         return {};
@@ -160,13 +159,14 @@ module.exports = fp(async (fastify, options) => {
     `${admin}/app/list`,
     {
       onRequest: appOnRequest,
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags: appTags,
         summary: '子应用列表',
         description: '分页查询已注册的子应用（不含已删除），按创建时间倒序',
         query: appListQuery,
         response: success('子应用分页列表', pageResult('子应用', app))
-      })
+      }
     },
     wrap(async request => services.app.list(request.query))
   );
@@ -174,7 +174,7 @@ module.exports = fp(async (fastify, options) => {
     `${admin}/app/detail`,
     {
       onRequest: appOnRequest,
-      schema: withMcpDeny({ tags: appTags, summary: '子应用详情（含权限树）', query: idSchema, response: success('子应用详情，permissions 为完整权限树', Object.assign({}, app, { nullable: false })) })
+      schema: { 'x-mcp-deny': true, tags: appTags, summary: '子应用详情（含权限树）', query: idSchema, response: success('子应用详情，permissions 为完整权限树', Object.assign({}, app, { nullable: false })) }
     },
     wrap(async request => services.app.detail(request.query))
   );
@@ -182,13 +182,14 @@ module.exports = fp(async (fastify, options) => {
     `${admin}/app/set-status`,
     {
       onRequest: appOnRequest,
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags: appTags,
         summary: '启用 / 停用子应用（停用后从权限树移除）',
         description: '停用后该应用的 client 没有可用租户；状态变化时后台通知 independent 子应用回拉快照',
         body: statusBody,
         response: empty('设置成功')
-      })
+      }
     },
     wrap(async request => {
       await services.app.setStatus(request.body);
@@ -199,13 +200,14 @@ module.exports = fp(async (fastify, options) => {
     `${admin}/app/remove`,
     {
       onRequest: appOnRequest,
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags: appTags,
         summary: '删除子应用（子应用下次启动会重新注册）',
         description: '只标记为 removed，保留记录以继续拦截该应用的 client；后台通知 independent 子应用关闭托管租户',
         body: idSchema,
         response: empty('删除成功')
-      })
+      }
     },
     wrap(async request => {
       await services.app.remove(request.body);
@@ -217,13 +219,14 @@ module.exports = fp(async (fastify, options) => {
     `${admin}/client/rotate-secret`,
     {
       onRequest: options.getAuthenticate('client:manage'),
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags: ['OIDC管理后台-Client'],
         summary: '重置 client secret（明文只返回一次）',
         description: '为 confidential client 生成新的 secret，旧 secret 立即失效；public client 调用返回 400',
         body: idSchema,
         response: success('新的 client secret', { type: 'object', properties: { clientId: str('client_id'), clientSecret: str('新的 client secret 明文，只返回这一次') } })
-      })
+      }
     },
     wrap(async request => services.client.rotateSecret(request.body))
   );
@@ -233,7 +236,7 @@ module.exports = fp(async (fastify, options) => {
     `${admin}/key/list`,
     {
       onRequest: options.getAuthenticate('key:manage'),
-      schema: withMcpDeny({ tags: ['OIDC管理后台-签名密钥'], summary: '签名密钥列表', description: '按 active、next、retired 排序，不返回私钥', response: success('签名密钥列表', keyList) })
+      schema: { 'x-mcp-deny': true, tags: ['OIDC管理后台-签名密钥'], summary: '签名密钥列表', description: '按 active、next、retired 排序，不返回私钥', response: success('签名密钥列表', keyList) }
     },
     wrap(async () => services.key.list())
   );
@@ -242,12 +245,13 @@ module.exports = fp(async (fastify, options) => {
     `${admin}/key/rotate`,
     {
       onRequest: options.getAuthenticate('key:manage'),
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags: ['OIDC管理后台-签名密钥'],
         summary: '轮换签名密钥',
         description: '当前 active 密钥退役（仍用于验签），next 密钥启用，并生成新的 next 密钥；清理超过保留期的退役密钥后重载 provider',
         response: success('轮换后的签名密钥列表', keyList)
-      })
+      }
     },
     wrap(async () => services.key.rotate())
   );
@@ -256,7 +260,8 @@ module.exports = fp(async (fastify, options) => {
     `${admin}/session/list`,
     {
       onRequest: options.getAuthenticate('session:manage'),
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags: ['OIDC管理后台-会话'],
         summary: '用户登录会话列表',
         description: '列出用户在 IdP 的登录会话及已授权的 client',
@@ -270,7 +275,7 @@ module.exports = fp(async (fastify, options) => {
             clients: list('已授权的 client', obj('授权', { clientId: str('client_id'), sid: str('该 client 的会话 sid') }))
           })
         })
-      })
+      }
     },
     wrap(async request => services.grant.listSessions(request.query))
   );
@@ -279,7 +284,8 @@ module.exports = fp(async (fastify, options) => {
     `${admin}/session/active-users`,
     {
       onRequest: options.getAuthenticate('session:manage'),
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags: ['OIDC管理后台-会话'],
         summary: '活跃用户列表',
         description: '活跃用户 = 有未过期 IdP 登录会话的用户，按最近登录时间倒序分页；totalCount 为符合条件的活跃用户数，activeCount 为全部活跃用户数。传 userIds 时只判断这些用户是否活跃（用于标记搜索结果）',
@@ -297,7 +303,7 @@ module.exports = fp(async (fastify, options) => {
             properties: Object.assign({}, pageResult('活跃用户', activeUser).properties, { activeCount: num('全部活跃用户数，不受 userIds 影响') })
           })
         )
-      })
+      }
     },
     wrap(async request => services.grant.listActiveUsers(request.query))
   );
@@ -306,13 +312,14 @@ module.exports = fp(async (fastify, options) => {
     `${admin}/session/revoke`,
     {
       onRequest: options.getAuthenticate('session:manage'),
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags: ['OIDC管理后台-会话'],
         summary: '结束指定会话',
         description: '撤销该会话下全部授权与令牌，向已授权 client 发送 back-channel logout 通知并删除会话',
         body: { type: 'object', required: ['uid'], properties: { uid: { type: 'string', description: '会话 uid（来自会话列表）' } } },
         response: empty('会话已结束')
-      })
+      }
     },
     wrap(async request => {
       await services.grant.revokeSession(request.body);
@@ -324,7 +331,8 @@ module.exports = fp(async (fastify, options) => {
     `${admin}/session/revoke-user`,
     {
       onRequest: options.getAuthenticate('session:manage'),
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags: ['OIDC管理后台-会话'],
         summary: '撤销用户全部令牌（logout=true 时同时强制下线）',
         description: '撤销用户已签发的全部令牌与授权；logout=true 时同时结束全部会话并发送 back-channel logout',
@@ -337,7 +345,7 @@ module.exports = fp(async (fastify, options) => {
           }
         },
         response: success('撤销结果', { type: 'object', properties: { grants: num('撤销的授权数量'), sessions: num('结束的会话数量') } })
-      })
+      }
     },
     wrap(async request => services.grant.revokeByAccount(request.body.userId, { logout: request.body.logout }))
   );

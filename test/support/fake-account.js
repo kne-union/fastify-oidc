@@ -87,7 +87,7 @@ module.exports = fp(
         user: async request => (getUserAuthenticate ? getUserAuthenticate()(request) : tokenUser(request)),
         tokenUser,
         admin: async request => {
-          if (!(await checkIsSuperAdmin({ id: request.userInfo?.id }))) {
+          if (!(await fastify.account.services.admin.checkIsSuperAdmin(request.userInfo))) {
             throw new httpErrors.Unauthorized('需要超级管理员权限');
           }
         }
@@ -101,6 +101,7 @@ module.exports = fp(
         }
       }
     });
+    fastify.get('/api/account-admin', { onRequest: [fastify.account.authenticate.user, fastify.account.authenticate.admin] }, async () => ({ ok: true }));
   },
   { name: 'fastify-user' }
 );

@@ -1,6 +1,5 @@
 const fp = require('fastify-plugin');
 const { str, any, list, obj, success } = require('../schema/response');
-const { withMcpDeny } = require('../utils/mcp-deny');
 
 const FORWARD_HEADERS = ['content-type', 'accept', 'accept-language', 'x-app-name'];
 
@@ -47,7 +46,8 @@ module.exports = fp(async (fastify, options) => {
     `${proxy.prefix}/getUserInfo`,
     {
       onRequest: [authenticate.user, authenticate.tenantUser],
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags,
         summary: '获取当前用户与当前租户信息',
         description: 'client 子应用使用，与 fastify-tenant getUserInfo 同形；租户信息经服务接口获取，权限已去掉 apps:<code>: 前缀',
@@ -61,7 +61,7 @@ module.exports = fp(async (fastify, options) => {
             tenant: any('当前租户')
           }
         })
-      })
+      }
     },
     async request => {
       const info = request[options.tenantUserContextName];
@@ -73,7 +73,8 @@ module.exports = fp(async (fastify, options) => {
     `${proxy.prefix}/available-list`,
     {
       onRequest: [authenticate.user],
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags,
         summary: '当前用户可用租户列表',
         description: 'client 子应用使用，经服务接口获取（只含已开通本应用的租户），与 fastify-tenant available-list 同形',
@@ -99,7 +100,7 @@ module.exports = fp(async (fastify, options) => {
             defaultTenantId: str('默认租户 ID')
           }
         })
-      })
+      }
     },
     async request => toTenantList(await serviceClient.getTenantList({ userId: request.user.userId }))
   );
@@ -108,11 +109,12 @@ module.exports = fp(async (fastify, options) => {
     `${proxy.prefix}/*`,
     {
       onRequest: [authenticate.user],
-      schema: withMcpDeny({
+      schema: {
+        'x-mcp-deny': true,
         tags,
         summary: '转发到宿主 fastify-tenant',
         description: '以 token exchange 把当前令牌换成宿主 API 令牌后，原样转发 JSON 请求（路径、query、body）到宿主 /api/tenant，按宿主响应的状态码与内容返回'
-      })
+      }
     },
     async (request, reply) => {
       const subjectToken = String(request.headers.authorization || '').replace(/^(bearer|dpop)\s+/i, '');

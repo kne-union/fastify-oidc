@@ -220,6 +220,53 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     await account().authenticate.admin(request);
   };
 
+  // 业务里的超管接口直接调用 account.authenticate.admin，不经过 oidc.authenticate.admin
+  const accountAdmin = account()?.authenticate;
+  if (accountAdmin?.admin && !accountAdmin.admin.kneAppMfa) {
+    const originalAdmin = accountAdmin.admin;
+    const guardedAdmin = async request => {
+      await originalAdmin(request);
+      if (options.appMfa?.audience !== 'admin') {
+        return;
+      }
+      const check = fastify[options.name].services.appMfa?.isFresh;
+      if (typeof check !== 'function') {
+        return;
+      }
+      const accountId = request.user?.userId || request.userInfo?.id;
+      if (!accountId || !(await check({ accountId }))) {
+        throw createError(Forbidden, 'appMfaRequired');
+      }
+    };
+    guardedAdmin.kneAppMfa = true;
+    accountAdmin.admin = guardedAdmin;
+  }
+
+  // 账号插件的超管路由在 oidc 加载前就捕获了原来的 admin 函数，改属性拦不到。
+  // 那些路由在请求时仍会调用 services.admin.checkIsSuperAdmin。
+  const adminServices = account()?.services?.admin;
+  if (adminServices?.checkIsSuperAdmin && !adminServices.checkIsSuperAdmin.kneAppMfa) {
+    const originalCheck = adminServices.checkIsSuperAdmin.bind(adminServices);
+    const guardedCheck = async user => {
+      const isAdmin = await originalCheck(user);
+      if (isAdmin !== true || options.appMfa?.audience !== 'admin') {
+        return isAdmin;
+      }
+      const check = fastify[options.name].services.appMfa?.isFresh;
+      if (typeof check !== 'function') {
+        return isAdmin;
+      }
+      const accountId = user?.id || user?.userId;
+      if (!accountId || !(await check({ accountId }))) {
+        throw createError(Forbidden, 'appMfaRequired');
+      }
+      return isAdmin;
+    };
+    guardedCheck.kneAppMfa = true;
+    guardedCheck.kneAppMfaOriginal = originalCheck;
+    adminServices.checkIsSuperAdmin = guardedCheck;
+  }
+
   const scope =
     (...required) =>
     async request => {

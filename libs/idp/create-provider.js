@@ -132,7 +132,7 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     if (!accountId || !identity.tenantEnabled()) {
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
-    // 本次授权刚完成验证（maxAge 为 0 时也不会重复要求）
+    // 本次授权刚完成验证，同一轮不再要求
     if (oidc.result?.mfa && String(oidc.result.mfa.accountId) === String(accountId)) {
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
@@ -157,9 +157,23 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     return interactionPolicy.Check.REQUEST_PROMPT;
   });
 
+  // all：登录之后、选租户之前。admin：仅 acr_values=app_mfa 的提权授权。result 键是 appMfa，不能写成 mfa
+  const appMfaCheck = new interactionPolicy.Check('app_mfa_required', '需要应用级多因素认证', async ctx => {
+    const accountId = ctx.oidc.session?.accountId;
+    if (!accountId) {
+      return interactionPolicy.Check.NO_NEED_TO_PROMPT;
+    }
+    const stepUp = String(ctx.oidc.params?.acr_values || '')
+      .split(/\s+/)
+      .includes('app_mfa');
+    const needed = await services.appMfa.needsPrompt({ accountId, sessionUid: ctx.oidc.session.uid, result: ctx.oidc.result, stepUp });
+    return needed ? interactionPolicy.Check.REQUEST_PROMPT : interactionPolicy.Check.NO_NEED_TO_PROMPT;
+  });
+
   const policy = interactionPolicy.base();
   policy.add(new interactionPolicy.Prompt({ name: 'tenant', requestable: false }, ctx => ({ tenant_id: ctx.oidc.params.tenant_id }), tenantCheck), 1);
   policy.add(new interactionPolicy.Prompt({ name: 'mfa', requestable: false }, () => ({}), mfaCheck), 2);
+  policy.add(new interactionPolicy.Prompt({ name: 'app_mfa', requestable: false }, () => ({}), appMfaCheck), 1);
 
   const ttl = options.ttl;
   const configuration = {
@@ -356,7 +370,7 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
       }
       if (!(await getAdapter('Session').findByUid(session.uid))) {
         await services.sessionTenant.remove({ sessionUid: session.uid });
-        await services.mfa.removeSession({ sessionUid: session.uid });
+        // 应用级和租户 MFA 都按账号保留通过时间，退出登录不删
       }
     } catch (e) {
       fastify.log.warn({ err: e }, 'fastify-oidc: 登出后清理会话失败');

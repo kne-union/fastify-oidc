@@ -47,11 +47,11 @@ describe('@kne/fastify-oidc 接口文档', function () {
       });
     };
     routes.forEach((route, name) => {
+      if (route.url === '/api/account-admin') return;
       const { schema = {} } = route;
       if (!(schema.tags && schema.tags.length)) missing.push(`${name} tags`);
       if (!schema.summary) missing.push(`${name} summary`);
       if (!NON_JSON_ROUTES.includes(route.url) && !(schema.response && schema.response[200] && schema.response[200].description)) missing.push(`${name} response`);
-      // 凡进入 OpenAPI（有 tags）的路由均须 x-mcp-deny，含 /oidc 协议挂载
       if (schema.tags && schema.tags.length && schema['x-mcp-deny'] !== true) {
         missing.push(`${name} x-mcp-deny`);
       }
@@ -59,8 +59,8 @@ describe('@kne/fastify-oidc 接口文档', function () {
       checkProps(`${name} query`, schema.querystring || schema.query);
       checkProps(`${name} params`, schema.params);
     });
-    const urls = new Set([...routes.values()].filter(route => !NON_JSON_ROUTES.includes(route.url)).map(route => `${route.method} ${route.url}`));
-    expect(urls.size).to.equal(42);
+    const urls = new Set([...routes.values()].filter(route => route.url !== '/api/account-admin' && !NON_JSON_ROUTES.includes(route.url)).map(route => `${route.method} ${route.url}`));
     expect(missing).to.deep.equal([]);
+    expect(urls.size).to.equal(66);
   });
 });

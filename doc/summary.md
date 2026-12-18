@@ -86,9 +86,23 @@ token 中的租户相关 claim 以命名空间为前缀（默认 `${ORIGIN}/`，
 
 首次绑定验证器，或第一次登记本机验证且账号还没有恢复码时，接口只返回 8 组明文恢复码，登录先不结束。这 8 组同时给验证器和本机验证当备用：其中一组可以代替动态码或本机验证（`method=recovery`）。恢复码校验通过后登录先不结束，由用户选择直接进入（`recovery/enter`）或先重新绑定；重新绑定验证器确认后仍要保存新的恢复码。前端应让用户下载 `recovery-codes.txt`，并可以重新生成。重新生成会立刻作废上一批，已经下载的文件也失效。用户确认保存后调用 `recovery/continue`（`method` 为 `totp` 或 `webauthn`）才完成本次 MFA。再登记第二台设备、或账号已经有恢复码时，不再返回明文。
 
+#### 资源侧三路闸门（与交互提示并列）
+
+账号密码登录拿到令牌后：
+
+| 权限路 | 触发点 | MFA |
+|--------|--------|-----|
+| 用户类（含 userInfo） | `authenticate.user` | `OIDC_APP_MFA=all` 时要求应用级通过态，否则 `appMfaRequired` |
+| 超管类 | `authenticate.admin` / `checkIsSuperAdmin` | `admin` 或 `all` 时要求应用级通过态，否则 `appMfaRequired` |
+| 租户类 | `authenticate.tenantUser` | 所属租户开启 MFA 且未在 maxAge 内通过则 `mfaRequired` |
+
+平台超管授权未带 `tenant_id`、本轮未选租户时：不自动绑定单租户，交互层也不因残留租户弹出租户 MFA（硬闸门仍在 `authenticate.tenantUser`）。
+
+管理端：`POST /api/oidc/admin/app-mfa/reset` 清应用级凭证与通过态；`POST /api/oidc/tenant/mfa/reset` 只清租户级通过态。公开 `GET /api/oidc/config` 含 `appMfaAudience`。
+
 #### 租户 MFA
 
-租户在 fastify-tenant 的 MFA 设置（`/api/tenant/mfa-setting`）中开启后，`tenant` 之后会出现 `mfa` 步骤。`methods` 可以是 `sms`、`email`、`totp`、`webauthn`，默认仍是 `['sms']`。只允许短信时，前端调用 `mfa/send` 发码、`mfa/verify` 校验：
+租户在 fastify-tenant 的 MFA 设置（`/api/tenant/mfa-setting`）中开启后，明确进入该租户时 `tenant` 之后可出现 `mfa` 步骤；资源侧 `authenticate.tenantUser` 同样校验。`methods` 可以是 `sms`、`email`、`totp`、`webauthn`，默认仍是 `['sms']`。只允许短信时，前端调用 `mfa/send` 发码、`mfa/verify` 校验：
 
 | 情况 | 行为 |
 |------|------|

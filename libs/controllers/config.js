@@ -25,6 +25,7 @@ module.exports = fp(async (fastify, options) => {
             issuer: str('默认 OIDC issuer 地址（单平台或兼容字段）'),
             clientId: str('默认前端 client_id'),
             audience: str('默认 resource（API 资源标识）'),
+            appMfaAudience: str('应用级 MFA 范围：off 关闭，admin 超管接口，all 用户与超管接口'),
             platforms: {
               type: 'array',
               description: '已配对的多个主平台（公开信息）；长度>1 时登录页应选择平台'
@@ -60,6 +61,7 @@ module.exports = fp(async (fastify, options) => {
         issuer,
         clientId,
         audience,
+        appMfaAudience: options.appMfa?.audience || 'off',
         platforms
       };
     }

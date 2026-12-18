@@ -371,6 +371,15 @@ module.exports = fp(async (fastify, options) => {
     return { method: 'webauthn' };
   };
 
+  // 管理端「重置应用级二次验证」：清空验证器 / 本机凭证 / 恢复码，下次须重新绑定
+  const resetAll = async ({ accountId }) => {
+    const id = accountIdOf(accountId);
+    await models.accountTotp.destroy({ where: { accountId: id } });
+    await models.accountWebauthn.destroy({ where: { accountId: id } });
+    await models.accountRecoveryCode.destroy({ where: { accountId: id } });
+    await models.webauthnChallenge.destroy({ where: { accountId: id } });
+  };
+
   const removeWebauthn = async ({ accountId, id }) => {
     const count = await models.accountWebauthn.destroy({ where: { id, accountId: accountIdOf(accountId) } });
     if (count === 0) {
@@ -407,6 +416,7 @@ module.exports = fp(async (fastify, options) => {
     verifyAuthentication,
     listWebauthn,
     removeWebauthn,
+    resetAll,
     cleanup
   };
 });

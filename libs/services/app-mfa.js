@@ -166,5 +166,25 @@ module.exports = fp(async (fastify, options) => {
     await models.sessionAppMfa.destroy({ where: { verifiedAt: { [Op.lt]: cutoff } } });
   };
 
-  fastify[options.name].services.appMfa = { maskEmail, sendCode, verifyCode, getChallengeState, getSessionVerifiedAt, markSession, removeSession, isFresh, needsPrompt, cleanup };
+  // 管理端重置：清凭证 + 应用级通过态；下次须重新绑定并验证
+  const resetAccount = async ({ accountId }) => {
+    const id = String(accountId);
+    await fastify[options.name].services.accountFactors.resetAll({ accountId: id });
+    await models.sessionAppMfa.destroy({ where: { accountId: id } });
+    await models.appMfaChallenge.destroy({ where: { accountId: id } });
+  };
+
+  fastify[options.name].services.appMfa = {
+    maskEmail,
+    sendCode,
+    verifyCode,
+    getChallengeState,
+    getSessionVerifiedAt,
+    markSession,
+    removeSession,
+    isFresh,
+    needsPrompt,
+    resetAccount,
+    cleanup
+  };
 });

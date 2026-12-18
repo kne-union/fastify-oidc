@@ -1,0 +1,189 @@
+const { expect } = require('chai');
+const { createApp } = require('./support/app');
+const { createBrowser, discover, login, decodeJwt } = require('./support/http');
+
+const USERS = [
+  { id: '9001', nickname: '超管', email: 'admin@test.com', phone: '13900000001', password: 'pwd-1', isSuperAdmin: true },
+  { id: '9002', nickname: '成员', email: 'member@test.com', phone: '13900000002', password: 'pwd-2' }
+];
+
+const MEMBERSHIPS = {
+  9001: [{ id: 'tu-1', tenantId: 'tenant-mfa', name: 'MFA 租户' }],
+  9002: [{ id: 'tu-2', tenantId: 'tenant-mfa', name: 'MFA 租户' }]
+};
+
+describe('@kne/fastify-oidc MFA 三路闸门', function () {
+  this.timeout(30000);
+
+  describe('超管进 admin 不因单租户自动绑定被租户 MFA 交互拦住', () => {
+    let app, as, clientId, redirectUri, audience;
+
+    before(async () => {
+      app = await createApp({
+        users: USERS,
+        tenant: { options: { memberships: MEMBERSHIPS, mfa: { 'tenant-mfa': { enabled: true, maxAge: 60 } } } }
+      });
+      clientId = 'oidc-spa';
+      redirectUri = `${app.origin}/oidc-callback`;
+      audience = `${app.origin}/api`;
+      as = await discover(`${app.origin}/oidc`);
+    });
+
+    after(async () => {
+      await app.fastify.close();
+    });
+
+    it('超管单租户自动绑定后交互仍跳过 mfa，admin 接口可访问', async () => {
+      const browser = createBrowser();
+      const steps = [];
+      const tokens = await login({
+        as,
+        browser,
+        clientId,
+        redirectUri,
+        resource: audience,
+        onInteraction: async uid => {
+          const base = `${app.origin}/api/oidc/interaction/${uid}`;
+          const details = await (await browser.request(`${base}/details`)).json();
+          steps.push(details.prompt.name);
+          if (details.prompt.name === 'login') {
+            return (await browser.json(`${base}/login`, { email: 'admin@test.com', password: 'pwd-1' })).redirectTo;
+          }
+          if (details.prompt.name === 'consent') {
+            return (await browser.json(`${base}/confirm`)).redirectTo;
+          }
+          throw new Error(`unexpected prompt ${details.prompt.name}`);
+        }
+      });
+      expect(steps).to.not.include('mfa');
+      expect(decodeJwt(tokens.access_token)[`${app.origin}/tenant_id`]).to.equal('tenant-mfa');
+      const admin = await browser.request(`${app.origin}/api/admin-only`, {
+        headers: { Authorization: `Bearer ${tokens.access_token}` }
+      });
+      expect(admin.status).to.equal(200);
+    });
+  });
+
+  describe('authenticate.tenantUser 未完成租户 MFA 拒绝', () => {
+    let app, as, clientId, redirectUri, audience;
+
+    before(async () => {
+      app = await createApp({
+        users: USERS,
+        tenant: { options: { memberships: MEMBERSHIPS, mfa: { 'tenant-mfa': { enabled: true, maxAge: 60 } } } }
+      });
+      clientId = 'oidc-spa';
+      redirectUri = `${app.origin}/oidc-callback`;
+      audience = `${app.origin}/api`;
+      as = await discover(`${app.origin}/oidc`);
+    });
+
+    after(async () => {
+      await app.fastify.close();
+    });
+
+    it('完成交互 MFA 后 tenant-me 可通过；重置后拒绝', async () => {
+      const browser = createBrowser();
+      const lastCode = () => app.fastify.account.sentCodes[app.fastify.account.sentCodes.length - 1];
+      const tokens = await login({
+        as,
+        browser,
+        clientId,
+        redirectUri,
+        resource: audience,
+        extra: { tenant_id: 'tenant-mfa' },
+        onInteraction: async uid => {
+          const base = `${app.origin}/api/oidc/interaction/${uid}`;
+          const details = await (await browser.request(`${base}/details`)).json();
+          if (details.prompt.name === 'login') {
+            return (await browser.json(`${base}/login`, { email: 'member@test.com', password: 'pwd-2' })).redirectTo;
+          }
+          if (details.prompt.name === 'mfa') {
+            await browser.json(`${base}/mfa/send`);
+            return (await browser.json(`${base}/mfa/verify`, { code: lastCode().code })).redirectTo;
+          }
+          if (details.prompt.name === 'consent') {
+            return (await browser.json(`${base}/confirm`)).redirectTo;
+          }
+          throw new Error(`unexpected prompt ${details.prompt.name}`);
+        }
+      });
+      const ok = await browser.request(`${app.origin}/api/tenant-me`, {
+        headers: { Authorization: `Bearer ${tokens.access_token}` }
+      });
+      expect(ok.status).to.equal(200);
+
+      await app.fastify.oidc.services.mfa.resetAccount({ accountId: '9002' });
+      const denied = await browser.request(`${app.origin}/api/tenant-me`, {
+        headers: { Authorization: `Bearer ${tokens.access_token}` }
+      });
+      expect(denied.status).to.equal(403);
+      const body = await denied.json();
+      expect(body.messageId || body.msg).to.match(/mfaRequired|租户级安全验证/);
+    });
+  });
+
+  describe('应用级 MFA=all 时用户接口闸门', () => {
+    let app, as, clientId, redirectUri, audience;
+
+    before(async () => {
+      app = await createApp({
+        users: USERS,
+        tenant: { options: { memberships: MEMBERSHIPS } },
+        oidc: { appMfa: { audience: 'all', methods: ['sms'], maxAge: 3600 } }
+      });
+      clientId = 'oidc-spa';
+      redirectUri = `${app.origin}/oidc-callback`;
+      audience = `${app.origin}/api`;
+      as = await discover(`${app.origin}/oidc`);
+    });
+
+    after(async () => {
+      await app.fastify.close();
+    });
+
+    it('未完成应用级 MFA 时 /api/me 拒绝', async () => {
+      const browser = createBrowser();
+      // 用 admin 受众跳过登录态的 app_mfa 交互（audience=all 时登录会要求 app_mfa；这里用临时改 needs 困难）
+      // 直接发令牌：走 login 但不做 app_mfa —— 若策略强制 app_mfa 交互则先完成再清通过态
+      const lastCode = () => app.fastify.account.sentCodes[app.fastify.account.sentCodes.length - 1];
+      const tokens = await login({
+        as,
+        browser,
+        clientId,
+        redirectUri,
+        resource: audience,
+        onInteraction: async uid => {
+          const base = `${app.origin}/api/oidc/interaction/${uid}`;
+          const details = await (await browser.request(`${base}/details`)).json();
+          if (details.prompt.name === 'login') {
+            return (await browser.json(`${base}/login`, { email: 'member@test.com', password: 'pwd-2' })).redirectTo;
+          }
+          if (details.prompt.name === 'app_mfa') {
+            await browser.json(`${base}/app-mfa/send`, { method: 'sms' });
+            return (await browser.json(`${base}/app-mfa/verify`, { code: lastCode().code, method: 'sms' })).redirectTo;
+          }
+          if (details.prompt.name === 'tenant') {
+            return (await browser.json(`${base}/tenant`, { tenantId: 'tenant-mfa' })).redirectTo;
+          }
+          if (details.prompt.name === 'consent') {
+            return (await browser.json(`${base}/confirm`)).redirectTo;
+          }
+          throw new Error(`unexpected prompt ${details.prompt.name}`);
+        }
+      });
+      const ok = await browser.request(`${app.origin}/api/me`, {
+        headers: { Authorization: `Bearer ${tokens.access_token}` }
+      });
+      expect(ok.status).to.equal(200);
+
+      await app.fastify.oidc.services.appMfa.resetAccount({ accountId: '9002' });
+      const denied = await browser.request(`${app.origin}/api/me`, {
+        headers: { Authorization: `Bearer ${tokens.access_token}` }
+      });
+      expect(denied.status).to.equal(403);
+      const body = await denied.json();
+      expect(body.messageId || body.msg).to.match(/appMfaRequired|应用级安全验证/);
+    });
+  });
+});

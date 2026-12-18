@@ -91,22 +91,36 @@ token 中的租户相关 claim 以命名空间为前缀（默认 `${ORIGIN}/`，
 
 ##### 应用级 MFA
 
-与租户 MFA 分开。`all`：登录后可选出现 `app_mfa` 交互，且资源侧 `authenticate.user` / `authenticate.admin` 均校验通过态。`admin`：不在登录或进租户时出现交互，调用超管接口时检查；未在有效期内完成则返回 `appMfaRequired`，前端用 `acr_values=app_mfa` 重新授权。验证器密钥、恢复码和本机凭证按账号存在 OIDC，租户 MFA 再开启时直接复用，不用登记第二次。
+与租户 MFA 分开。`all` 在登录后、选租户前出现 `app_mfa`。`admin` 不在登录或进入租户时出现，而是在调用超级管理员接口（`authenticate.admin`）时检查；未在有效期内完成则返回 `appMfaRequired`，前端用 `acr_values=app_mfa` 重新授权。验证器密钥、恢复码和本机凭证按账号存在 OIDC，租户 MFA 再开启时直接复用，不用登记第二次。
 
 | 环境变量 | 默认 | 说明 |
 |----------|------|------|
-| `OIDC_APP_MFA` | `off` | `off` 关闭，`admin` 超管接口检查，`all` 用户类与超管接口均检查 |
+| `OIDC_APP_MFA` | `off` | `off` 关闭，`admin` 调用超级管理员接口时检查，`all` 登录后全部账号检查 |
 | `OIDC_APP_MFA_METHODS` | `sms,email,totp,webauthn` | 允许的方式。`webauthn` 对应浏览器 `navigator.credentials`（本机密码 / Touch ID / Windows Hello） |
 | `OIDC_APP_MFA_MAX_AGE` | `86400` | 距上次应用级验证的秒数，超过后必须重新验证，与是否退出登录无关。未设置或 `0` 使用 `86400` |
 | `OIDC_APP_MFA_ISSUER` | `OIDC_APP_NAME` 或 `OIDC` | 验证器二维码上的名称 |
 
-`admin` / `all` 时超管路只认 `identity.isSuperAdmin`。检查函数不存在或抛错时不要求应用级 MFA。通过后 id_token 的 `amr` 追加具体方式（验证器记为 `otp`）以及 `app_mfa`，不会写成 `mfa`，因此不会让租户 MFA 被跳过。公开配置 `GET .../config` 含 `appMfaAudience`；管理端可 `POST .../admin/app-mfa/reset` 重置某账号应用级凭证与通过态。
+`admin` 只认 `identity.isSuperAdmin`，并且只拦超级管理员接口，进入租户不要求。检查函数不存在或抛错时不要求应用级 MFA。通过后 id_token 的 `amr` 追加具体方式（验证器记为 `otp`）以及 `app_mfa`，不会写成 `mfa`，因此不会让租户 MFA 被跳过。
 
 首次绑定验证器，或第一次登记本机验证且账号还没有恢复码时，接口只返回 8 组明文恢复码，登录先不结束。这 8 组同时给验证器和本机验证当备用：其中一组可以代替动态码或本机验证（`method=recovery`）。恢复码校验通过后登录先不结束，由用户选择直接进入（`recovery/enter`）或先重新绑定；重新绑定验证器确认后仍要保存新的恢复码。前端应让用户下载 `recovery-codes.txt`，并可以重新生成。重新生成会立刻作废上一批，已经下载的文件也失效。用户确认保存后调用 `recovery/continue`（`method` 为 `totp` 或 `webauthn`）才完成本次 MFA。再登记第二台设备、或账号已经有恢复码时，不再返回明文。
 
+##### 资源侧三路闸门（与交互提示并列）
+
+账号密码登录拿到令牌后：
+
+| 权限路 | 触发点 | MFA |
+|--------|--------|-----|
+| 用户类（含 userInfo） | `authenticate.user` | `OIDC_APP_MFA=all` 时要求应用级通过态，否则 `appMfaRequired` |
+| 超管类 | `authenticate.admin` / `checkIsSuperAdmin` | `admin` 或 `all` 时要求应用级通过态，否则 `appMfaRequired` |
+| 租户类 | `authenticate.tenantUser` | 所属租户开启 MFA 且未在 maxAge 内通过则 `mfaRequired` |
+
+平台超管授权未带 `tenant_id`、本轮未选租户时：不自动绑定单租户，交互层也不因残留租户弹出租户 MFA（硬闸门仍在 `authenticate.tenantUser`）。
+
+管理端：`POST /api/oidc/admin/app-mfa/reset` 清应用级凭证与通过态；`POST /api/oidc/tenant/mfa/reset` 只清租户级通过态。公开 `GET /api/oidc/config` 含 `appMfaAudience`。
+
 ##### 租户 MFA
 
-租户在 fastify-tenant 的 MFA 设置（`/api/tenant/mfa-setting`）中开启后，明确进入该租户时 `tenant` 之后可出现 `mfa` 步骤；资源侧 `authenticate.tenantUser` 同样校验（未完成返回 `mfaRequired`）。平台超管未带 `tenant_id` 时交互层不因残留/单租户绑定弹出租户 MFA。管理端 `POST .../tenant/mfa/reset` 只清通过态。`methods` 可以是 `sms`、`email`、`totp`、`webauthn`，默认仍是 `['sms']`。只允许短信时，前端调用 `mfa/send` 发码、`mfa/verify` 校验：
+租户在 fastify-tenant 的 MFA 设置（`/api/tenant/mfa-setting`）中开启后，明确进入该租户时 `tenant` 之后可出现 `mfa` 步骤；资源侧 `authenticate.tenantUser` 同样校验。`methods` 可以是 `sms`、`email`、`totp`、`webauthn`，默认仍是 `['sms']`。只允许短信时，前端调用 `mfa/send` 发码、`mfa/verify` 校验：
 
 | 情况 | 行为 |
 |------|------|

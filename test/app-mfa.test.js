@@ -201,7 +201,7 @@ describe('@kne/fastify-oidc 应用级 MFA', function () {
       expect(blocked.body.messageId).to.equal('appMfaRequired');
       const accountAdmin = await getJson(`${ctx.app.origin}/api/account-admin`, admin.tokens.access_token);
       expect(accountAdmin.status).to.equal(403);
-      expect(accountAdmin.body.message).to.equal('调用超级管理员接口前需要先完成应用级验证');
+      expect(accountAdmin.body.message).to.equal('需要先完成应用级安全验证');
       const stepped = await run(ctx, {
         browser: admin.browser,
         credentials: { email: 'admin@test.com', password: 'pwd-2' },
@@ -245,7 +245,7 @@ describe('@kne/fastify-oidc 应用级 MFA', function () {
       await expireAppMfa(ctx, '2002');
       const expired = await getJson(`${ctx.app.origin}/api/account-admin`, stepped.tokens.access_token);
       expect(expired.status).to.equal(403);
-      expect(expired.body.message).to.equal('调用超级管理员接口前需要先完成应用级验证');
+      expect(expired.body.message).to.equal('需要先完成应用级安全验证');
     } finally {
       await ctx.app.fastify.close();
     }

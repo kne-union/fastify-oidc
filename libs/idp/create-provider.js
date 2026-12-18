@@ -119,13 +119,15 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
       return select(list[0].tenantId);
     }
     // 平台超管进 admin 不强制选租户（多租户时）；进租户门户走 login-tenant / tenant_id
-    if ((await identity.isSuperAdmin(accountId)) === true && !chosen) {
+    // 单租户仍自动绑定；租户 MFA 交互由 mfaCheck 对「未明确进租户的超管」跳过，硬闸门在 authenticate.tenantUser
+    if ((await identity.isSuperAdmin(accountId)) === true && !chosen && !requested) {
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
     return interactionPolicy.Check.REQUEST_PROMPT;
   });
 
   // 在 tenant 之后执行：tenantCheck 已把本次选定的租户写入 sessionTenant
+  // 硬闸门在 authenticate.tenantUser；交互层仅在「明确进租户」时提示，避免超管进 admin 被残留租户误拦
   const mfaCheck = new interactionPolicy.Check('mfa_required', '需要多因素认证', async ctx => {
     const { oidc } = ctx;
     const accountId = oidc.session.accountId;
@@ -134,6 +136,11 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     }
     // 本次授权刚完成验证，同一轮不再要求
     if (oidc.result?.mfa && String(oidc.result.mfa.accountId) === String(accountId)) {
+      return interactionPolicy.Check.NO_NEED_TO_PROMPT;
+    }
+    const requested = oidc.params.tenant_id ? String(oidc.params.tenant_id) : null;
+    const chosen = oidc.result?.tenant?.tenantId ? String(oidc.result.tenant.tenantId) : null;
+    if (!requested && !chosen && (await identity.isSuperAdmin(accountId)) === true) {
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
     const sessionUid = oidc.session.uid;
@@ -150,8 +157,7 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     if (!mfa.enabled) {
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
-    const verifiedAt = await services.mfa.getSessionVerifiedAt({ sessionUid, accountId });
-    if (verifiedAt && Date.now() - new Date(verifiedAt).getTime() <= mfa.maxAge * 1000) {
+    if (await services.mfa.isFresh({ accountId, maxAge: mfa.maxAge })) {
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
     return interactionPolicy.Check.REQUEST_PROMPT;

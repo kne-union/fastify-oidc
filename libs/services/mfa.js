@@ -57,6 +57,25 @@ module.exports = fp(async (fastify, options) => {
     await models.sessionMfa.destroy({ where: { sessionUid } });
   };
 
+  const isFresh = async ({ accountId, maxAge }) => {
+    const verifiedAt = await getSessionVerifiedAt({ accountId });
+    if (!verifiedAt) {
+      return false;
+    }
+    const age = Number(maxAge);
+    const ttl = Number.isFinite(age) && age > 0 ? Math.floor(age) : 86400;
+    return Date.now() - new Date(verifiedAt).getTime() <= ttl * 1000;
+  };
+
+  // 管理端重置租户级二次验证：只清通过态，不拆应用级共用设备凭证
+  const resetAccount = async ({ accountId }) => {
+    if (!accountId) {
+      return;
+    }
+    await models.sessionMfa.destroy({ where: { accountId: String(accountId) } });
+    await models.mfaChallenge.destroy({ where: { accountId: String(accountId) } });
+  };
+
   const resendAfter = challenge => (challenge ? Math.max(Math.ceil((new Date(challenge.sentAt).getTime() + resendInterval * 1000 - Date.now()) / 1000), 0) : 0);
 
   const getChallengeState = async ({ interactionUid }) => resendAfter(await models.mfaChallenge.findOne({ where: { interactionUid } }));
@@ -130,5 +149,5 @@ module.exports = fp(async (fastify, options) => {
     await models.sessionMfa.destroy({ where: { updatedAt: { [Op.lt]: olderThan } } });
   };
 
-  services.mfa = { maskPhone, getSessionVerifiedAt, markSession, removeSession, getChallengeState, sendCode, verifyCode, cleanup };
+  services.mfa = { maskPhone, getSessionVerifiedAt, markSession, removeSession, isFresh, resetAccount, getChallengeState, sendCode, verifyCode, cleanup };
 });

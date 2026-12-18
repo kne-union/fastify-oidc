@@ -130,6 +130,19 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     return userMirror.ensure(userId);
   };
 
+  const requireAppMfaFresh = async accountId => {
+    if (!accountId) {
+      throw createError(Forbidden, 'appMfaRequired');
+    }
+    const check = fastify[options.name].services.appMfa?.isFresh;
+    if (typeof check !== 'function') {
+      return;
+    }
+    if (!(await check({ accountId }))) {
+      throw createError(Forbidden, 'appMfaRequired');
+    }
+  };
+
   const user = async request => {
     const payload = await verifyRequest(request);
     if (!payload) {
@@ -155,6 +168,10 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     request.authenticatePayload = { id: normalized.userId, tenantId: normalized.tenantId };
     request.userInfo = platformContext && account() ? await platformContext.userMirror.ensure(normalized.userId) : await resolveUserInfo(normalized.userId);
     request.appName = request.headers['x-app-name'];
+    // 应用级 MFA=all：用户类接口（含 userInfo）未完成则拒绝
+    if (options.appMfa?.audience === 'all') {
+      await requireAppMfaFresh(normalized.userId || request.userInfo?.id);
+    }
   };
 
   const getIndependentTenantUser = async currentUser => {
@@ -180,6 +197,21 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     tenant: { id: currentUser.tenantId, status: 'open' }
   });
 
+  const requireTenantMfaFresh = async ({ accountId, tenantId }) => {
+    const identity = fastify[options.name].idp?.identity;
+    const mfaService = fastify[options.name].services?.mfa;
+    if (!identity || typeof identity.getTenantMfa !== 'function' || typeof mfaService?.isFresh !== 'function') {
+      return;
+    }
+    const mfa = await identity.getTenantMfa(tenantId);
+    if (!mfa?.enabled) {
+      return;
+    }
+    if (!(await mfaService.isFresh({ accountId, maxAge: mfa.maxAge }))) {
+      throw createError(Forbidden, 'mfaRequired');
+    }
+  };
+
   const tenantUser = async request => {
     const contextName = options.tenantUserContextName;
     if (request[contextName]) {
@@ -196,11 +228,15 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
       const info = await getIndependentTenantUser(request.user);
       request[contextName] = info;
       request.user.tenantId = info?.tenantId ? String(info.tenantId) : null;
+      if (request.user.tenantId) {
+        await requireTenantMfaFresh({ accountId: request.user.userId, tenantId: request.user.tenantId });
+      }
       return;
     }
     if (!request.user.tenantId) {
       throw createError(Forbidden, 'tenantNotSelected');
     }
+    await requireTenantMfaFresh({ accountId: request.user.userId, tenantId: request.user.tenantId });
     const source = tenantSource();
     if (source === 'local') {
       request[contextName] = await tenant().services.user.getTenantUserInfo({ id: request.user.userId, tenantId: request.user.tenantId });
@@ -220,23 +256,18 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     await account().authenticate.admin(request);
   };
 
+  const appMfaForAdmin = () => ['admin', 'all'].includes(options.appMfa?.audience);
+
   // 业务里的超管接口直接调用 account.authenticate.admin，不经过 oidc.authenticate.admin
   const accountAdmin = account()?.authenticate;
   if (accountAdmin?.admin && !accountAdmin.admin.kneAppMfa) {
     const originalAdmin = accountAdmin.admin;
     const guardedAdmin = async request => {
       await originalAdmin(request);
-      if (options.appMfa?.audience !== 'admin') {
+      if (!appMfaForAdmin()) {
         return;
       }
-      const check = fastify[options.name].services.appMfa?.isFresh;
-      if (typeof check !== 'function') {
-        return;
-      }
-      const accountId = request.user?.userId || request.userInfo?.id;
-      if (!accountId || !(await check({ accountId }))) {
-        throw createError(Forbidden, 'appMfaRequired');
-      }
+      await requireAppMfaFresh(request.user?.userId || request.userInfo?.id);
     };
     guardedAdmin.kneAppMfa = true;
     accountAdmin.admin = guardedAdmin;
@@ -249,17 +280,11 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     const originalCheck = adminServices.checkIsSuperAdmin.bind(adminServices);
     const guardedCheck = async user => {
       const isAdmin = await originalCheck(user);
-      if (isAdmin !== true || options.appMfa?.audience !== 'admin') {
-        return isAdmin;
-      }
-      const check = fastify[options.name].services.appMfa?.isFresh;
-      if (typeof check !== 'function') {
+      if (isAdmin !== true || !appMfaForAdmin()) {
         return isAdmin;
       }
       const accountId = user?.id || user?.userId;
-      if (!accountId || !(await check({ accountId }))) {
-        throw createError(Forbidden, 'appMfaRequired');
-      }
+      await requireAppMfaFresh(accountId);
       return isAdmin;
     };
     guardedCheck.kneAppMfa = true;

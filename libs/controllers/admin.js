@@ -1,4 +1,6 @@
 const fp = require('fastify-plugin');
+const httpErrors = require('http-errors');
+const { createError } = require('../utils/intl');
 const { str, num, bool, any, list, obj, success, empty, pageResult, client, resourceServer, app, key } = require('../schema/response');
 
 const idSchema = { type: 'object', required: ['id'], properties: { id: { type: 'string', description: '记录 ID' } } };
@@ -348,5 +350,55 @@ module.exports = fp(async (fastify, options) => {
       }
     },
     wrap(async request => services.grant.revokeByAccount(request.body.userId, { logout: request.body.logout }))
+  );
+
+  fastify.get(
+    `${admin}/app-mfa/config`,
+    {
+      onRequest: options.getAuthenticate('app-mfa:manage'),
+      schema: {
+        'x-mcp-deny': true,
+        tags: ['OIDC管理后台-应用级MFA'],
+        summary: '应用级 MFA 配置（管理端）',
+        description: '返回当前应用级 MFA 开关，供用户管理是否展示「重置二次验证」',
+        response: success('应用级 MFA 配置', {
+          type: 'object',
+          properties: {
+            audience: str('off / admin / all'),
+            enabled: bool('是否开启（audience 非 off）')
+          }
+        })
+      }
+    },
+    wrap(async () => {
+      const audience = options.appMfa?.audience || 'off';
+      return { audience, enabled: audience !== 'off' };
+    })
+  );
+
+  fastify.post(
+    `${admin}/app-mfa/reset`,
+    {
+      onRequest: options.getAuthenticate('app-mfa:manage'),
+      schema: {
+        'x-mcp-deny': true,
+        tags: ['OIDC管理后台-应用级MFA'],
+        summary: '重置用户应用级二次验证',
+        description: '清除该账号的验证器 / 本机凭证 / 恢复码以及应用级通过态；仅当应用级 MFA 开启时有效',
+        body: {
+          type: 'object',
+          required: ['userId'],
+          properties: { userId: { type: 'string', description: '账号用户 ID' } }
+        },
+        response: empty('已重置')
+      }
+    },
+    wrap(async request => {
+      if ((options.appMfa?.audience || 'off') === 'off') {
+        throw createError(httpErrors.BadRequest, 'appMfaUnavailable');
+      }
+      await services.appMfa.resetAccount({ accountId: request.body.userId });
+      return {};
+    })
   );
 });

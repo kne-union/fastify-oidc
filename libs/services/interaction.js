@@ -62,10 +62,13 @@ module.exports = fp(async (fastify, options) => {
       output.tenants = await identity.listTenants(session.accountId, services.app.scopeOfClient(params.client_id));
     }
     if (prompt.name === 'mfa' && session?.accountId) {
+      const scope = services.app.scopeOfClient(params.client_id);
       const current = await services.sessionTenant.get({ sessionUid: session.uid });
       const policy = current ? await identity.getTenantMfa(current.tenantId) : { enabled: false, methods: ['sms'] };
       const allowed = policy.methods?.length ? policy.methods : ['sms'];
-      const described = await services.accountFactors.describe({ accountId: session.accountId, user: output.user, allowed });
+      const described = await services.accountFactors.describe({ scope: 'tenant', accountId: session.accountId, user: output.user, allowed });
+      // 多租户时前端可在 MFA 页切换其他租户
+      output.tenants = await identity.listTenants(session.accountId, scope);
       output.mfa = {
         method: allowed.includes('sms') ? 'sms' : allowed[0],
         methods: described.methods,
@@ -78,12 +81,12 @@ module.exports = fp(async (fastify, options) => {
         totpEnroll: described.totpEnroll,
         webauthnEnroll: described.webauthnEnroll,
         recoveryRemaining: described.recoveryRemaining,
-        recoveryChoice: await services.accountFactors.hasRecoveryChoice({ accountId: session.accountId, uid: interaction.uid }),
+        recoveryChoice: await services.accountFactors.hasRecoveryChoice({ scope: 'tenant', accountId: session.accountId, uid: interaction.uid }),
         resendAfter: await services.mfa.getChallengeState({ interactionUid: interaction.uid })
       };
     }
     if (prompt.name === 'app_mfa' && session?.accountId) {
-      const described = await services.accountFactors.describe({ accountId: session.accountId, user: output.user, allowed: options.appMfa.methods });
+      const described = await services.accountFactors.describe({ scope: 'app', accountId: session.accountId, user: output.user, allowed: options.appMfa.methods });
       output.appMfa = {
         methods: described.methods,
         configured: described.configured,
@@ -94,7 +97,7 @@ module.exports = fp(async (fastify, options) => {
         totpEnroll: described.totpEnroll,
         webauthnEnroll: described.webauthnEnroll,
         recoveryRemaining: described.recoveryRemaining,
-        recoveryChoice: await services.accountFactors.hasRecoveryChoice({ accountId: session.accountId, uid: interaction.uid }),
+        recoveryChoice: await services.accountFactors.hasRecoveryChoice({ scope: 'app', accountId: session.accountId, uid: interaction.uid }),
         unavailable: described.methods.length === 0 && !described.totpEnroll && !described.webauthnEnroll,
         resendAfter: await services.appMfa.getChallengeState({ interactionUid: interaction.uid })
       };
@@ -103,10 +106,16 @@ module.exports = fp(async (fastify, options) => {
   };
 
   const login = async ({ request, reply, uid, credentials, remember = true }) => {
-    const { provider } = await loadInteraction({ request, reply, uid, prompt: 'login' });
+    const { provider, interaction } = await loadInteraction({ request, reply, uid, prompt: 'login' });
     const { status, user } = await getIdp().identity.verifyCredentials(credentials);
     if (!user) {
       return { status };
+    }
+    // 密码重登只清「本 OIDC 会话」的 MFA 通过态，不影响其它浏览器/会话
+    const sessionUid = interaction.session?.uid;
+    if (sessionUid) {
+      await services.mfa.removeSession({ sessionUid });
+      await services.appMfa.removeSession({ sessionUid });
     }
     return finish({
       provider,
@@ -118,22 +127,32 @@ module.exports = fp(async (fastify, options) => {
   };
 
   const selectTenant = async ({ request, reply, uid, tenantId }) => {
-    const { provider, interaction } = await loadInteraction({ request, reply, uid, prompt: 'tenant' });
+    // tenant 步骤初选，或租户 MFA 步骤换到其他租户
+    const { provider, interaction } = await loadInteraction({ request, reply, uid });
+    const promptName = interaction.prompt?.name;
+    if (promptName !== 'tenant' && promptName !== 'mfa') {
+      throw createError(BadRequest, 'interactionPromptMismatch', { current: promptName, expected: 'tenant|mfa' });
+    }
     const accountId = interaction.session?.accountId;
     const scope = services.app.scopeOfClient(interaction.params.client_id);
     if (!accountId || !(await getIdp().identity.isTenantMember(accountId, tenantId, scope))) {
       throw createError(BadRequest, 'tenantNotAvailable');
     }
-    return finish({ provider, request, reply, result: { tenant: { tenantId: String(tenantId) } } });
+    const nextId = String(tenantId);
+    // MFA 页换租户：先写会话，resume 后 mfaCheck 按新租户判定
+    if (promptName === 'mfa' && interaction.session?.uid) {
+      await services.sessionTenant.set({ sessionUid: interaction.session.uid, accountId, tenantId: nextId });
+    }
+    return finish({ provider, request, reply, result: { tenant: { tenantId: nextId } } });
   };
 
   const loadUser = async accountId => (accountId ? getIdp().identity.getUser(accountId) : null);
 
   // 恢复码通过后登录先不结束，等用户选直接进入或重新绑定
-  const useRecovery = async ({ accountId, uid, code }) => {
-    await services.accountFactors.verifyRecovery({ accountId, code });
-    await services.accountFactors.markRecoveryChoice({ accountId, uid });
-    return { recoveryChoice: true, recoveryRemaining: (await services.accountFactors.status(accountId)).recoveryRemaining };
+  const useRecovery = async ({ scope, accountId, uid, code }) => {
+    await services.accountFactors.verifyRecovery({ scope, accountId, code });
+    await services.accountFactors.markRecoveryChoice({ scope, accountId, uid });
+    return { recoveryChoice: true, recoveryRemaining: (await services.accountFactors.status({ accountId, scope })).recoveryRemaining };
   };
 
   const deadEnd = described => described.methods.length === 0 && !described.totpEnroll && !described.webauthnEnroll;
@@ -179,7 +198,7 @@ module.exports = fp(async (fastify, options) => {
     if (!['sms', 'email'].includes(method)) {
       throw createError(BadRequest, 'appMfaMethodRejected');
     }
-    const described = await services.accountFactors.describe({ accountId, user, allowed });
+    const described = await services.accountFactors.describe({ scope: 'tenant', accountId, user, allowed });
     if ((method === 'sms' && !user?.phone) || (method === 'email' && !user?.email)) {
       if (deadEnd(described)) {
         return deny({ provider, request, reply, messageId: method === 'email' ? 'mfaEmailRequired' : 'mfaPhoneRequired' });
@@ -195,14 +214,15 @@ module.exports = fp(async (fastify, options) => {
     const allowed = await tenantMfaPolicy(session);
     services.accountFactors.assertAllowed(allowed, method);
     if (method === 'recovery') {
-      return useRecovery({ accountId: session.accountId, uid: interaction.uid, code });
+      return useRecovery({ scope: 'tenant', accountId: session.accountId, uid: interaction.uid, code });
     }
-    const verified = method === 'totp' ? await services.accountFactors.verifyTotp({ accountId: session.accountId, code }) : await services.mfa.verifyCode({ interactionUid: interaction.uid, accountId: session.accountId, code });
+    const verified =
+      method === 'totp' ? await services.accountFactors.verifyTotp({ scope: 'tenant', accountId: session.accountId, code }) : await services.mfa.verifyCode({ interactionUid: interaction.uid, accountId: session.accountId, code });
     return finishFactor({ provider, request, reply, session, method: verified.method, scope: 'tenant' });
   };
 
-  const assertRecoveryRebind = async ({ accountId, uid, enabled }) => {
-    if (enabled && !(await services.accountFactors.hasRecoveryChoice({ accountId, uid }))) {
+  const assertRecoveryRebind = async ({ scope, accountId, uid, enabled }) => {
+    if (enabled && !(await services.accountFactors.hasRecoveryChoice({ scope, accountId, uid }))) {
       throw createError(BadRequest, 'mfaRecoveryChoiceRequired');
     }
   };
@@ -217,15 +237,15 @@ module.exports = fp(async (fastify, options) => {
     const allowed = await tenantMfaPolicy(interaction.session);
     services.accountFactors.assertAllowed(allowed, 'totp');
     const { accountId, user } = await factorUser(interaction);
-    await assertRecoveryRebind({ accountId, uid: interaction.uid, enabled: (await services.accountFactors.status(accountId)).totpEnabled });
-    return services.accountFactors.beginTotp({ accountId, user });
+    await assertRecoveryRebind({ scope: 'tenant', accountId, uid: interaction.uid, enabled: (await services.accountFactors.status({ accountId, scope: 'tenant' })).totpEnabled });
+    return services.accountFactors.beginTotp({ scope: 'tenant', accountId, user });
   };
 
-  const holdRecovery = async ({ accountId, uid, recoveryCodes, method }) => {
+  const holdRecovery = async ({ scope, accountId, uid, recoveryCodes, method }) => {
     if (!recoveryCodes?.length) {
       return null;
     }
-    await services.accountFactors.markRecoveryReveal({ accountId, uid, method });
+    await services.accountFactors.markRecoveryReveal({ scope, accountId, uid, method });
     return { recoveryCodes, method };
   };
 
@@ -233,8 +253,8 @@ module.exports = fp(async (fastify, options) => {
     const { provider, interaction } = await loadInteraction({ request, reply, uid, prompt: 'mfa' });
     const allowed = await tenantMfaPolicy(interaction.session);
     services.accountFactors.assertAllowed(allowed, 'totp');
-    const confirmed = await services.accountFactors.confirmTotp({ accountId: interaction.session.accountId, code });
-    const pending = await holdRecovery({ accountId: interaction.session.accountId, uid: interaction.uid, recoveryCodes: confirmed.recoveryCodes, method: 'totp' });
+    const confirmed = await services.accountFactors.confirmTotp({ scope: 'tenant', accountId: interaction.session.accountId, code });
+    const pending = await holdRecovery({ scope: 'tenant', accountId: interaction.session.accountId, uid: interaction.uid, recoveryCodes: confirmed.recoveryCodes, method: 'totp' });
     if (pending) {
       return pending;
     }
@@ -246,10 +266,10 @@ module.exports = fp(async (fastify, options) => {
     const allowed = await tenantMfaPolicy(interaction.session);
     services.accountFactors.assertAllowed(allowed, 'webauthn');
     const { accountId, user } = await factorUser(interaction);
-    const current = await services.accountFactors.status(accountId);
+    const current = await services.accountFactors.status({ accountId, scope: 'tenant' });
     const register = enroll === true || (enroll !== false && current.webauthnCount === 0);
-    await assertRecoveryRebind({ accountId, uid: interaction.uid, enabled: register && current.webauthnCount > 0 });
-    const publicKey = register ? await services.accountFactors.registrationOptions({ accountId, user }) : await services.accountFactors.authenticationOptions({ accountId });
+    await assertRecoveryRebind({ scope: 'tenant', accountId, uid: interaction.uid, enabled: register && current.webauthnCount > 0 });
+    const publicKey = register ? await services.accountFactors.registrationOptions({ scope: 'tenant', accountId, user }) : await services.accountFactors.authenticationOptions({ scope: 'tenant', accountId });
     return { enroll: register, publicKey };
   };
 
@@ -259,31 +279,31 @@ module.exports = fp(async (fastify, options) => {
     services.accountFactors.assertAllowed(allowed, 'webauthn');
     const accountId = interaction.session.accountId;
     if (enroll) {
-      const registered = await services.accountFactors.verifyRegistration({ accountId, response });
-      const pending = await holdRecovery({ accountId, uid: interaction.uid, recoveryCodes: registered.recoveryCodes, method: 'webauthn' });
+      const registered = await services.accountFactors.verifyRegistration({ scope: 'tenant', accountId, response });
+      const pending = await holdRecovery({ scope: 'tenant', accountId, uid: interaction.uid, recoveryCodes: registered.recoveryCodes, method: 'webauthn' });
       if (pending) {
         return pending;
       }
     } else {
-      await services.accountFactors.verifyAuthentication({ accountId, response });
+      await services.accountFactors.verifyAuthentication({ scope: 'tenant', accountId, response });
     }
     return finishFactor({ provider, request, reply, session: interaction.session, method: 'webauthn', scope: 'tenant' });
   };
 
   const mfaRecoveryReset = async ({ request, reply, uid }) => {
     const { interaction } = await loadInteraction({ request, reply, uid, prompt: 'mfa' });
-    return services.accountFactors.resetRecoveryCodes({ accountId: interaction.session.accountId, uid: interaction.uid });
+    return services.accountFactors.resetRecoveryCodes({ scope: 'tenant', accountId: interaction.session.accountId, uid: interaction.uid });
   };
 
   const mfaRecoveryEnter = async ({ request, reply, uid }) => {
     const { provider, interaction } = await loadInteraction({ request, reply, uid, prompt: 'mfa' });
-    await services.accountFactors.consumeRecoveryChoice({ accountId: interaction.session.accountId, uid: interaction.uid });
+    await services.accountFactors.consumeRecoveryChoice({ scope: 'tenant', accountId: interaction.session.accountId, uid: interaction.uid });
     return finishFactor({ provider, request, reply, session: interaction.session, method: 'recovery', scope: 'tenant' });
   };
 
   const mfaRecoveryContinue = async ({ request, reply, uid, method }) => {
     const { provider, interaction } = await loadInteraction({ request, reply, uid, prompt: 'mfa' });
-    await services.accountFactors.consumeRecoveryReveal({ accountId: interaction.session.accountId, uid: interaction.uid, method });
+    await services.accountFactors.consumeRecoveryReveal({ scope: 'tenant', accountId: interaction.session.accountId, uid: interaction.uid, method });
     return finishFactor({ provider, request, reply, session: interaction.session, method, scope: 'tenant' });
   };
 
@@ -296,7 +316,7 @@ module.exports = fp(async (fastify, options) => {
     if (!['sms', 'email'].includes(method)) {
       throw createError(BadRequest, 'appMfaMethodRejected');
     }
-    const described = await services.accountFactors.describe({ accountId, user, allowed });
+    const described = await services.accountFactors.describe({ scope: 'app', accountId, user, allowed });
     if (deadEnd(described)) {
       return deny({ provider, request, reply, messageId: 'appMfaUnavailable' });
     }
@@ -311,9 +331,10 @@ module.exports = fp(async (fastify, options) => {
     const { session } = interaction;
     services.accountFactors.assertAllowed(options.appMfa.methods, method);
     if (method === 'recovery') {
-      return useRecovery({ accountId: session.accountId, uid: interaction.uid, code });
+      return useRecovery({ scope: 'app', accountId: session.accountId, uid: interaction.uid, code });
     }
-    const verified = method === 'totp' ? await services.accountFactors.verifyTotp({ accountId: session.accountId, code }) : await services.appMfa.verifyCode({ interactionUid: interaction.uid, accountId: session.accountId, code });
+    const verified =
+      method === 'totp' ? await services.accountFactors.verifyTotp({ scope: 'app', accountId: session.accountId, code }) : await services.appMfa.verifyCode({ interactionUid: interaction.uid, accountId: session.accountId, code });
     return finishFactor({ provider, request, reply, session, method: verified.method, scope: 'app' });
   };
 
@@ -321,15 +342,15 @@ module.exports = fp(async (fastify, options) => {
     const { interaction } = await loadInteraction({ request, reply, uid, prompt: 'app_mfa' });
     services.accountFactors.assertAllowed(options.appMfa.methods, 'totp');
     const { accountId, user } = await factorUser(interaction);
-    await assertRecoveryRebind({ accountId, uid: interaction.uid, enabled: (await services.accountFactors.status(accountId)).totpEnabled });
-    return services.accountFactors.beginTotp({ accountId, user });
+    await assertRecoveryRebind({ scope: 'app', accountId, uid: interaction.uid, enabled: (await services.accountFactors.status({ accountId, scope: 'app' })).totpEnabled });
+    return services.accountFactors.beginTotp({ scope: 'app', accountId, user });
   };
 
   const appMfaTotpConfirm = async ({ request, reply, uid, code }) => {
     const { provider, interaction } = await loadInteraction({ request, reply, uid, prompt: 'app_mfa' });
     services.accountFactors.assertAllowed(options.appMfa.methods, 'totp');
-    const confirmed = await services.accountFactors.confirmTotp({ accountId: interaction.session.accountId, code });
-    const pending = await holdRecovery({ accountId: interaction.session.accountId, uid: interaction.uid, recoveryCodes: confirmed.recoveryCodes, method: 'totp' });
+    const confirmed = await services.accountFactors.confirmTotp({ scope: 'app', accountId: interaction.session.accountId, code });
+    const pending = await holdRecovery({ scope: 'app', accountId: interaction.session.accountId, uid: interaction.uid, recoveryCodes: confirmed.recoveryCodes, method: 'totp' });
     if (pending) {
       return pending;
     }
@@ -340,10 +361,10 @@ module.exports = fp(async (fastify, options) => {
     const { interaction } = await loadInteraction({ request, reply, uid, prompt: 'app_mfa' });
     services.accountFactors.assertAllowed(options.appMfa.methods, 'webauthn');
     const { accountId, user } = await factorUser(interaction);
-    const current = await services.accountFactors.status(accountId);
+    const current = await services.accountFactors.status({ accountId, scope: 'app' });
     const register = enroll === true || (enroll !== false && current.webauthnCount === 0);
-    await assertRecoveryRebind({ accountId, uid: interaction.uid, enabled: register && current.webauthnCount > 0 });
-    const publicKey = register ? await services.accountFactors.registrationOptions({ accountId, user }) : await services.accountFactors.authenticationOptions({ accountId });
+    await assertRecoveryRebind({ scope: 'app', accountId, uid: interaction.uid, enabled: register && current.webauthnCount > 0 });
+    const publicKey = register ? await services.accountFactors.registrationOptions({ scope: 'app', accountId, user }) : await services.accountFactors.authenticationOptions({ scope: 'app', accountId });
     return { enroll: register, publicKey };
   };
 
@@ -352,31 +373,31 @@ module.exports = fp(async (fastify, options) => {
     services.accountFactors.assertAllowed(options.appMfa.methods, 'webauthn');
     const accountId = interaction.session.accountId;
     if (enroll) {
-      const registered = await services.accountFactors.verifyRegistration({ accountId, response });
-      const pending = await holdRecovery({ accountId, uid: interaction.uid, recoveryCodes: registered.recoveryCodes, method: 'webauthn' });
+      const registered = await services.accountFactors.verifyRegistration({ scope: 'app', accountId, response });
+      const pending = await holdRecovery({ scope: 'app', accountId, uid: interaction.uid, recoveryCodes: registered.recoveryCodes, method: 'webauthn' });
       if (pending) {
         return pending;
       }
     } else {
-      await services.accountFactors.verifyAuthentication({ accountId, response });
+      await services.accountFactors.verifyAuthentication({ scope: 'app', accountId, response });
     }
     return finishFactor({ provider, request, reply, session: interaction.session, method: 'webauthn', scope: 'app' });
   };
 
   const appMfaRecoveryReset = async ({ request, reply, uid }) => {
     const { interaction } = await loadInteraction({ request, reply, uid, prompt: 'app_mfa' });
-    return services.accountFactors.resetRecoveryCodes({ accountId: interaction.session.accountId, uid: interaction.uid });
+    return services.accountFactors.resetRecoveryCodes({ scope: 'app', accountId: interaction.session.accountId, uid: interaction.uid });
   };
 
   const appMfaRecoveryEnter = async ({ request, reply, uid }) => {
     const { provider, interaction } = await loadInteraction({ request, reply, uid, prompt: 'app_mfa' });
-    await services.accountFactors.consumeRecoveryChoice({ accountId: interaction.session.accountId, uid: interaction.uid });
+    await services.accountFactors.consumeRecoveryChoice({ scope: 'app', accountId: interaction.session.accountId, uid: interaction.uid });
     return finishFactor({ provider, request, reply, session: interaction.session, method: 'recovery', scope: 'app' });
   };
 
   const appMfaRecoveryContinue = async ({ request, reply, uid, method }) => {
     const { provider, interaction } = await loadInteraction({ request, reply, uid, prompt: 'app_mfa' });
-    await services.accountFactors.consumeRecoveryReveal({ accountId: interaction.session.accountId, uid: interaction.uid, method });
+    await services.accountFactors.consumeRecoveryReveal({ scope: 'app', accountId: interaction.session.accountId, uid: interaction.uid, method });
     return finishFactor({ provider, request, reply, session: interaction.session, method, scope: 'app' });
   };
 

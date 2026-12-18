@@ -1,10 +1,18 @@
-module.exports = ({ DataTypes }) => {
+const ensureFactorScope = require('../utils/ensure-factor-scope');
+
+module.exports = ({ sequelize, DataTypes }) => {
   return {
     model: {
       accountId: {
         type: DataTypes.STRING(255),
         allowNull: false,
         comment: '用户 id'
+      },
+      scope: {
+        type: DataTypes.STRING(16),
+        allowNull: false,
+        defaultValue: 'app',
+        comment: '所属级别：app 应用级 / tenant 租户级，两级各自独立'
       },
       codeHash: {
         type: DataTypes.STRING(255),
@@ -20,7 +28,8 @@ module.exports = ({ DataTypes }) => {
     options: {
       comment: '验证器丢失时的一次性恢复码',
       paranoid: false,
-      indexes: [{ fields: ['account_id'] }]
+      hooks: { beforeSync: ensureFactorScope({ sequelize, DataTypes }) },
+      indexes: [{ fields: ['account_id', 'scope'] }]
     }
   };
 };

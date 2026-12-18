@@ -102,7 +102,7 @@ describe('@kne/fastify-oidc 应用级 MFA', function () {
     }
   });
 
-  it('maxAge 内退出后再次登录不再要求应用级 MFA', async () => {
+  it('退出后新会话须重新完成应用级 MFA（通过态按会话，不跨设备/会话）', async () => {
     const ctx = await boot({ audience: 'all', methods: ['sms'], maxAge: 86400 });
     try {
       const credentials = { email: 'zhangsan@test.com', password: 'pwd-1' };
@@ -133,7 +133,32 @@ describe('@kne/fastify-oidc 应用级 MFA', function () {
       expect(confirm.status).to.equal(303);
 
       const second = await pass(first.browser);
-      expect(second.steps).to.deep.equal(['login', 'tenant']);
+      expect(second.steps).to.include('app_mfa');
+      expect(second.steps).to.include('login');
+    } finally {
+      await ctx.app.fastify.close();
+    }
+  });
+
+  it('另一浏览器（新 OIDC 会话）不能复用本账号已通过的应用级 MFA', async () => {
+    const ctx = await boot({ audience: 'all', methods: ['sms'], maxAge: 86400 });
+    try {
+      const credentials = { email: 'zhangsan@test.com', password: 'pwd-1' };
+      const pass = async browser =>
+        run(ctx, {
+          browser,
+          credentials,
+          tenantId: 'tenant-a',
+          onStep: async (base, details, current) => {
+            await current.json(`${base}/app-mfa/send`);
+            return (await current.json(`${base}/app-mfa/verify`, { code: ctx.app.fastify.account.sentCodes.at(-1).code })).redirectTo;
+          }
+        });
+      const first = await pass();
+      expect(first.steps).to.include('app_mfa');
+      const second = await pass(createBrowser());
+      expect(second.steps).to.include('login');
+      expect(second.steps).to.include('app_mfa');
     } finally {
       await ctx.app.fastify.close();
     }
@@ -251,12 +276,13 @@ describe('@kne/fastify-oidc 应用级 MFA', function () {
     }
   });
 
-  it('验证器只登记一次，应用级和租户级都能用，恢复码只返回一次', async () => {
+  it('应用级与租户级各绑各的验证器，互不通用，恢复码只返回一次', async () => {
     const ctx = await boot({ audience: 'all', methods: ['totp'], maxAge: 86400 });
     ctx.tenantMfa['tenant-a'] = { enabled: true, methods: ['totp'], maxAge: 3600 };
     try {
       const credentials = { email: 'zhangsan@test.com', password: 'pwd-1' };
-      let secret;
+      let appSecret;
+      let tenantSecret;
       const first = await run(ctx, {
         credentials,
         tenantId: 'tenant-a',
@@ -264,10 +290,10 @@ describe('@kne/fastify-oidc 应用级 MFA', function () {
           if (details.prompt.name === 'app_mfa') {
             expect(details.appMfa.totpEnroll).to.equal(true);
             const begun = await browser.json(`${base}/app-mfa/totp/begin`);
-            secret = begun.secret;
+            appSecret = begun.secret;
             expect(begun.otpauthUrl).to.include('otpauth://totp/');
             expect(begun.otpauthUrl).to.include('algorithm=SHA1');
-            const confirmed = await browser.json(`${base}/app-mfa/totp/confirm`, { code: codeFor(secret) });
+            const confirmed = await browser.json(`${base}/app-mfa/totp/confirm`, { code: codeFor(appSecret) });
             expect(confirmed.recoveryCodes).to.have.length(8);
             expect(confirmed.redirectTo).to.equal(undefined);
             const reset = await browser.json(`${base}/app-mfa/recovery/reset`);
@@ -275,19 +301,40 @@ describe('@kne/fastify-oidc 应用级 MFA', function () {
             expect(reset.recoveryCodes).to.not.deep.equal(confirmed.recoveryCodes);
             const stale = await browser.json(`${base}/app-mfa/verify`, { code: confirmed.recoveryCodes[0], method: 'recovery' }).catch(error => error);
             expect(stale.statusCode).to.equal(400);
-            await ctx.app.fastify.oidc.models.accountTotp.update({ lastStep: '0' }, { where: { accountId: '2001' } });
+            await ctx.app.fastify.oidc.models.accountTotp.update({ lastStep: '0' }, { where: { accountId: '2001', scope: 'app' } });
             return (await browser.json(`${base}/app-mfa/recovery/continue`, { method: 'totp' })).redirectTo;
           }
-          expect(details.mfa.methods).to.deep.equal(['totp']);
-          return (await browser.json(`${base}/mfa/verify`, { code: codeFor(secret), method: 'totp' })).redirectTo;
+          // 应用级已绑定，租户级仍要求单独绑定，应用级密钥在租户级无效
+          expect(details.mfa.methods).to.deep.equal([]);
+          expect(details.mfa.totpEnroll).to.equal(true);
+          const crossed = await browser.json(`${base}/mfa/verify`, { code: codeFor(appSecret), method: 'totp' }).catch(error => error);
+          expect(crossed.statusCode).to.equal(400);
+          const begun = await browser.json(`${base}/mfa/totp/begin`);
+          tenantSecret = begun.secret;
+          expect(tenantSecret).to.not.equal(appSecret);
+          const confirmed = await browser.json(`${base}/mfa/totp/confirm`, { code: codeFor(tenantSecret) });
+          expect(confirmed.recoveryCodes).to.have.length(8);
+          return (await browser.json(`${base}/mfa/recovery/continue`, { method: 'totp' })).redirectTo;
         }
       });
       expect(first.steps).to.deep.equal(['login', 'app_mfa', 'tenant', 'mfa']);
       const amr = decodeJwt(first.tokens.id_token).amr;
       expect(amr).to.include.members(['otp', 'app_mfa', 'mfa']);
-      const status = await ctx.app.fastify.oidc.services.accountFactors.status('2001');
-      expect(status.totpEnabled).to.equal(true);
-      expect(status.recoveryRemaining).to.equal(8);
+      const { accountFactors } = ctx.app.fastify.oidc.services;
+      const appStatus = await accountFactors.status({ accountId: '2001', scope: 'app' });
+      expect(appStatus.totpEnabled).to.equal(true);
+      expect(appStatus.recoveryRemaining).to.equal(8);
+      const tenantStatus = await accountFactors.status({ accountId: '2001', scope: 'tenant' });
+      expect(tenantStatus.totpEnabled).to.equal(true);
+      expect(tenantStatus.recoveryRemaining).to.equal(8);
+
+      // 重置租户级只解绑租户级，应用级不受影响
+      await ctx.app.fastify.oidc.services.mfa.resetAccount({ accountId: '2001' });
+      expect((await accountFactors.status({ accountId: '2001', scope: 'tenant' })).totpEnabled).to.equal(false);
+      expect((await accountFactors.status({ accountId: '2001', scope: 'app' })).totpEnabled).to.equal(true);
+      // 重置应用级同理
+      await ctx.app.fastify.oidc.services.appMfa.resetAccount({ accountId: '2001' });
+      expect((await accountFactors.status({ accountId: '2001', scope: 'app' })).totpEnabled).to.equal(false);
     } finally {
       await ctx.app.fastify.close();
     }
@@ -349,7 +396,7 @@ describe('@kne/fastify-oidc 应用级 MFA', function () {
           expect(options.enroll).to.equal(true);
           expect(options.publicKey.rp.id).to.equal('127.0.0.1');
           expect(options.publicKey.authenticatorSelection).to.include({ authenticatorAttachment: 'platform', userVerification: 'required' });
-          expect(options.publicKey.user.id).to.equal('2001');
+          expect(options.publicKey.user.id).to.equal('2001:app');
           const failed = await browser.json(`${base}/app-mfa/webauthn/verify`, { enroll: true, response: { id: 'bad' } }).catch(error => error);
           expect(failed.statusCode).to.equal(400);
           return (await browser.json(`${ctx.app.origin}/api/oidc/interaction/${details.uid}/abort`)).redirectTo;

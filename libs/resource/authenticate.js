@@ -127,10 +127,11 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     if (runtime.idpEnabled) {
       return account().services.user.getUser({ id: userId });
     }
-    return userMirror.ensure(userId);
+    // 镜像带缓存，下面会往 userInfo 上写本次请求的 sessionUid，不能改到共享对象上
+    return Object.assign({}, await userMirror.ensure(userId));
   };
 
-  const requireAppMfaFresh = async accountId => {
+  const requireAppMfaFresh = async ({ accountId, sessionUid }) => {
     if (!accountId) {
       throw createError(Forbidden, 'appMfaRequired');
     }
@@ -138,7 +139,7 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     if (typeof check !== 'function') {
       return;
     }
-    if (!(await check({ accountId }))) {
+    if (!(await check({ accountId, sessionUid }))) {
       throw createError(Forbidden, 'appMfaRequired');
     }
   };
@@ -166,11 +167,19 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     }
     request.user = normalized;
     request.authenticatePayload = { id: normalized.userId, tenantId: normalized.tenantId };
-    request.userInfo = platformContext && account() ? await platformContext.userMirror.ensure(normalized.userId) : await resolveUserInfo(normalized.userId);
+    request.userInfo = platformContext && account() ? Object.assign({}, await platformContext.userMirror.ensure(normalized.userId)) : await resolveUserInfo(normalized.userId);
+    // 供 checkIsSuperAdmin(userInfo) 与 tenant getTenantUserInfo(userInfo) 取到本会话，按会话判定 MFA；
+    // 没有 session_uid 的令牌也写 null，表示「来自用户请求」，租户 MFA 闸门会按未通过处理
+    if (request.userInfo) {
+      request.userInfo.sessionUid = normalized.sessionUid || null;
+    }
     request.appName = request.headers['x-app-name'];
-    // 应用级 MFA=all：用户类接口（含 userInfo）未完成则拒绝
+    // 应用级 MFA=all：用户类接口（含 userInfo）未完成则拒绝（按本会话通过态）
     if (options.appMfa?.audience === 'all') {
-      await requireAppMfaFresh(normalized.userId || request.userInfo?.id);
+      await requireAppMfaFresh({
+        accountId: normalized.userId || request.userInfo?.id,
+        sessionUid: normalized.sessionUid
+      });
     }
   };
 
@@ -197,7 +206,7 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     tenant: { id: currentUser.tenantId, status: 'open' }
   });
 
-  const requireTenantMfaFresh = async ({ accountId, tenantId }) => {
+  const requireTenantMfaFresh = async ({ accountId, tenantId, sessionUid }) => {
     const identity = fastify[options.name].idp?.identity;
     const mfaService = fastify[options.name].services?.mfa;
     if (!identity || typeof identity.getTenantMfa !== 'function' || typeof mfaService?.isFresh !== 'function') {
@@ -207,7 +216,7 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     if (!mfa?.enabled) {
       return;
     }
-    if (!(await mfaService.isFresh({ accountId, maxAge: mfa.maxAge }))) {
+    if (!(await mfaService.isFresh({ accountId, sessionUid, maxAge: mfa.maxAge }))) {
       throw createError(Forbidden, 'mfaRequired');
     }
   };
@@ -229,14 +238,22 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
       request[contextName] = info;
       request.user.tenantId = info?.tenantId ? String(info.tenantId) : null;
       if (request.user.tenantId) {
-        await requireTenantMfaFresh({ accountId: request.user.userId, tenantId: request.user.tenantId });
+        await requireTenantMfaFresh({
+          accountId: request.user.userId,
+          tenantId: request.user.tenantId,
+          sessionUid: request.user.sessionUid
+        });
       }
       return;
     }
     if (!request.user.tenantId) {
       throw createError(Forbidden, 'tenantNotSelected');
     }
-    await requireTenantMfaFresh({ accountId: request.user.userId, tenantId: request.user.tenantId });
+    await requireTenantMfaFresh({
+      accountId: request.user.userId,
+      tenantId: request.user.tenantId,
+      sessionUid: request.user.sessionUid
+    });
     const source = tenantSource();
     if (source === 'local') {
       request[contextName] = await tenant().services.user.getTenantUserInfo({ id: request.user.userId, tenantId: request.user.tenantId });
@@ -267,7 +284,10 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
       if (!appMfaForAdmin()) {
         return;
       }
-      await requireAppMfaFresh(request.user?.userId || request.userInfo?.id);
+      await requireAppMfaFresh({
+        accountId: request.user?.userId || request.userInfo?.id,
+        sessionUid: request.user?.sessionUid || request.userInfo?.sessionUid
+      });
     };
     guardedAdmin.kneAppMfa = true;
     accountAdmin.admin = guardedAdmin;
@@ -283,13 +303,36 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
       if (isAdmin !== true || !appMfaForAdmin()) {
         return isAdmin;
       }
-      const accountId = user?.id || user?.userId;
-      await requireAppMfaFresh(accountId);
+      await requireAppMfaFresh({
+        accountId: user?.id || user?.userId,
+        sessionUid: user?.sessionUid
+      });
       return isAdmin;
     };
     guardedCheck.kneAppMfa = true;
     guardedCheck.kneAppMfaOriginal = originalCheck;
     adminServices.checkIsSuperAdmin = guardedCheck;
+  }
+
+  // 业务和 fastify-tenant 自己的路由在注册时就拿走了 tenant.authenticate.tenantUser，改属性拦不到；
+  // 它每次请求都会调用 services.user.getTenantUserInfo(request.userInfo)，令牌没带租户时还会回落到默认租户。
+  // 只有 user() 写过 sessionUid 键的入参才是用户请求，其它内部调用不拦
+  const tenantUserServices = tenant()?.services?.user;
+  if (tenantUserServices?.getTenantUserInfo && !tenantUserServices.getTenantUserInfo.kneTenantMfa) {
+    const originalGet = tenantUserServices.getTenantUserInfo.bind(tenantUserServices);
+    const guardedGet = async input => {
+      const info = await originalGet(input);
+      if (input && Object.prototype.hasOwnProperty.call(input, 'sessionUid') && info?.tenantId) {
+        await requireTenantMfaFresh({
+          accountId: input.id || input.userId,
+          tenantId: String(info.tenantId),
+          sessionUid: input.sessionUid
+        });
+      }
+      return info;
+    };
+    guardedGet.kneTenantMfa = true;
+    tenantUserServices.getTenantUserInfo = guardedGet;
   }
 
   const scope =

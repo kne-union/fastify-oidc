@@ -61,6 +61,6 @@ describe('@kne/fastify-oidc 接口文档', function () {
     });
     const urls = new Set([...routes.values()].filter(route => route.url !== '/api/account-admin' && !NON_JSON_ROUTES.includes(route.url)).map(route => `${route.method} ${route.url}`));
     expect(missing).to.deep.equal([]);
-    expect(urls.size).to.equal(70);
+    expect(urls.size).to.equal(71);
   });
 });

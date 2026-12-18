@@ -185,7 +185,7 @@ module.exports = fp(async (fastify, options) => {
         'x-mcp-deny': true,
         tags,
         summary: '选择租户',
-        description: `仅 tenant 步骤可调用，${HINT}。租户不在用户可用列表中返回 400`,
+        description: `tenant 初选或租户 MFA 步骤切换其他租户，${HINT}。租户不在用户可用列表中返回 400`,
         params,
         body: { type: 'object', required: ['tenantId'], properties: { tenantId: { type: 'string', description: '选择的租户 ID（来自交互详情的 tenants.list）' } } },
         response: redirect('选择成功')

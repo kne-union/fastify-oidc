@@ -59,6 +59,12 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     };
   };
 
+  // 资源端因租户 MFA 拒绝、但令牌里没有租户时，前端带 acr_values=tenant_mfa 回来：超管也要选租户并完成验证
+  const tenantMfaStepUp = oidc =>
+    String(oidc.params?.acr_values || '')
+      .split(/\s+/)
+      .includes('tenant_mfa');
+
   const tenantCheck = new interactionPolicy.Check('tenant_required', '需要选择租户', async ctx => {
     const { oidc } = ctx;
     const accountId = oidc.session.accountId;
@@ -120,7 +126,7 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     }
     // 平台超管进 admin 不强制选租户（多租户时）；进租户门户走 login-tenant / tenant_id
     // 单租户仍自动绑定；租户 MFA 交互由 mfaCheck 对「未明确进租户的超管」跳过，硬闸门在 authenticate.tenantUser
-    if ((await identity.isSuperAdmin(accountId)) === true && !chosen && !requested) {
+    if ((await identity.isSuperAdmin(accountId)) === true && !chosen && !requested && !tenantMfaStepUp(oidc)) {
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
     return interactionPolicy.Check.REQUEST_PROMPT;
@@ -140,7 +146,7 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     }
     const requested = oidc.params.tenant_id ? String(oidc.params.tenant_id) : null;
     const chosen = oidc.result?.tenant?.tenantId ? String(oidc.result.tenant.tenantId) : null;
-    if (!requested && !chosen && (await identity.isSuperAdmin(accountId)) === true) {
+    if (!requested && !chosen && !tenantMfaStepUp(oidc) && (await identity.isSuperAdmin(accountId)) === true) {
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
     const sessionUid = oidc.session.uid;
@@ -157,7 +163,7 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     if (!mfa.enabled) {
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
-    if (await services.mfa.isFresh({ accountId, maxAge: mfa.maxAge })) {
+    if (await services.mfa.isFresh({ sessionUid, accountId, maxAge: mfa.maxAge })) {
       return interactionPolicy.Check.NO_NEED_TO_PROMPT;
     }
     return interactionPolicy.Check.REQUEST_PROMPT;
@@ -271,6 +277,9 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
         return undefined;
       }
       const extra = { [claims.issuedAtMs]: Date.now() };
+      if (token.sessionUid) {
+        extra[claims.sessionUid] = String(token.sessionUid);
+      }
       let sid = token.sid;
       if (!sid && token.sessionUid) {
         const session = await ctx.oidc.provider.Session.findByUid(token.sessionUid);
@@ -376,7 +385,9 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
       }
       if (!(await getAdapter('Session').findByUid(session.uid))) {
         await services.sessionTenant.remove({ sessionUid: session.uid });
-        // 应用级和租户 MFA 都按账号保留通过时间，退出登录不删
+        // 通过态按会话：会话销毁后清本会话 MFA 记录，避免残留
+        await services.mfa.removeSession({ sessionUid: session.uid });
+        await services.appMfa.removeSession({ sessionUid: session.uid });
       }
     } catch (e) {
       fastify.log.warn({ err: e }, 'fastify-oidc: 登出后清理会话失败');

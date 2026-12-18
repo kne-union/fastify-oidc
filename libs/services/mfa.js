@@ -9,7 +9,8 @@ const { BadRequest } = httpErrors;
 
 /**
  * OIDC 交互中的短信 MFA：验证码绑定 interaction、只能用一次、限制错误次数和重发间隔；
- * 通过时间按账号保留。是否再验证只看距上次通过是否超过该租户的 maxAge，和这次有没有登录、退出无关。
+ * 通过态按 OIDC Session.uid 保留。是否再验证只看「本会话」距上次通过是否超过该租户 maxAge；
+ * 新会话 / 新设备必须重新验证。管理端重置会清凭证（见 appMfa.resetAccount）并清本表通过态。
  */
 module.exports = fp(async (fastify, options) => {
   const { models, services } = fastify[options.name];
@@ -32,14 +33,15 @@ module.exports = fp(async (fastify, options) => {
     return left.length === right.length && crypto.timingSafeEqual(left, right);
   };
 
-  const getSessionVerifiedAt = async ({ accountId }) => {
-    if (!accountId) {
+  const getSessionVerifiedAt = async ({ sessionUid, accountId }) => {
+    if (!sessionUid) {
       return null;
     }
-    const item = await models.sessionMfa.findOne({
-      where: { accountId: String(accountId) },
-      order: [['verifiedAt', 'DESC']]
-    });
+    const where = { sessionUid: String(sessionUid) };
+    if (accountId) {
+      where.accountId = String(accountId);
+    }
+    const item = await models.sessionMfa.findOne({ where });
     return item ? item.verifiedAt : null;
   };
 
@@ -57,8 +59,8 @@ module.exports = fp(async (fastify, options) => {
     await models.sessionMfa.destroy({ where: { sessionUid } });
   };
 
-  const isFresh = async ({ accountId, maxAge }) => {
-    const verifiedAt = await getSessionVerifiedAt({ accountId });
+  const isFresh = async ({ sessionUid, accountId, maxAge }) => {
+    const verifiedAt = await getSessionVerifiedAt({ sessionUid, accountId });
     if (!verifiedAt) {
       return false;
     }
@@ -67,11 +69,12 @@ module.exports = fp(async (fastify, options) => {
     return Date.now() - new Date(verifiedAt).getTime() <= ttl * 1000;
   };
 
-  // 管理端重置租户级二次验证：只清通过态，不拆应用级共用设备凭证
+  // 管理端重置（解绑）：清租户级凭证 + 全部租户 MFA 通过态 / 挑战；应用级凭证不受影响
   const resetAccount = async ({ accountId }) => {
     if (!accountId) {
       return;
     }
+    await fastify[options.name].services.accountFactors?.resetAll({ accountId: String(accountId), scope: 'tenant' });
     await models.sessionMfa.destroy({ where: { accountId: String(accountId) } });
     await models.mfaChallenge.destroy({ where: { accountId: String(accountId) } });
   };

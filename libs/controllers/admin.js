@@ -383,8 +383,8 @@ module.exports = fp(async (fastify, options) => {
       schema: {
         'x-mcp-deny': true,
         tags: ['OIDC管理后台-应用级MFA'],
-        summary: '重置用户应用级二次验证',
-        description: '清除该账号的验证器 / 本机凭证 / 恢复码以及应用级通过态；仅当应用级 MFA 开启时有效',
+        summary: '重置用户应用级二次验证（解绑）',
+        description: '清除该账号应用级的验证器 / 本机凭证 / 恢复码以及应用级通过态；下次须重新绑定。仅当应用级 MFA 开启时可用。租户级凭证与通过态不受影响',
         body: {
           type: 'object',
           required: ['userId'],
@@ -398,6 +398,48 @@ module.exports = fp(async (fastify, options) => {
         throw createError(httpErrors.BadRequest, 'appMfaUnavailable');
       }
       await services.appMfa.resetAccount({ accountId: request.body.userId });
+      return {};
+    })
+  );
+
+  // 管理端租户详情：只清租户级凭证与通过态，应用级凭证不受影响
+  fastify.post(
+    `${admin}/tenant-mfa/reset`,
+    {
+      onRequest: options.getAuthenticate('app-mfa:manage'),
+      schema: {
+        'x-mcp-deny': true,
+        tags: ['OIDC管理后台-租户MFA'],
+        summary: '重置租户用户二次验证（解绑）',
+        description: '清除该账号租户级的验证器 / 本机凭证 / 恢复码以及租户级 MFA 通过记录，下次须重新绑定；目标租户须已开启 MFA。不影响应用级凭证',
+        body: {
+          type: 'object',
+          required: ['tenantId', 'userId'],
+          properties: {
+            tenantId: { type: 'string', description: '租户 ID' },
+            userId: { type: 'string', description: '账号用户 ID（tenant user 的 userId）' }
+          }
+        },
+        response: empty('已重置')
+      }
+    },
+    wrap(async request => {
+      const { tenantId, userId } = request.body;
+      const identity = fastify[options.name].idp?.identity;
+      if (!identity || typeof identity.isTenantMember !== 'function') {
+        throw createError(httpErrors.BadRequest, 'tenantNotAvailable');
+      }
+      if (!(await identity.isTenantMember(userId, tenantId))) {
+        throw createError(httpErrors.BadRequest, 'tenantNotAvailable');
+      }
+      const getMfa = options.getTenant?.()?.services?.setting?.getMfa;
+      if (typeof getMfa === 'function') {
+        const mfa = (await getMfa({ tenantId })) || {};
+        if (!mfa.enabled) {
+          throw createError(httpErrors.BadRequest, 'mfaNotEnabled');
+        }
+      }
+      await services.mfa.resetAccount({ accountId: userId });
       return {};
     })
   );

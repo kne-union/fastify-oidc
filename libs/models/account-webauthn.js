@@ -1,10 +1,18 @@
-module.exports = ({ DataTypes }) => {
+const ensureFactorScope = require('../utils/ensure-factor-scope');
+
+module.exports = ({ sequelize, DataTypes }) => {
   return {
     model: {
       accountId: {
         type: DataTypes.STRING(255),
         allowNull: false,
         comment: '用户 id'
+      },
+      scope: {
+        type: DataTypes.STRING(16),
+        allowNull: false,
+        defaultValue: 'app',
+        comment: '所属级别：app 应用级 / tenant 租户级，两级各自独立'
       },
       credentialId: {
         type: DataTypes.STRING(512),
@@ -24,9 +32,10 @@ module.exports = ({ DataTypes }) => {
       }
     },
     options: {
-      comment: '账号的本机 navigator.credentials 凭证，应用级和租户级 MFA 共用',
+      comment: '账号的本机 navigator.credentials 凭证，按级别分开登记',
       paranoid: false,
-      indexes: [{ fields: ['credential_id'], unique: true }, { fields: ['account_id'] }]
+      hooks: { beforeSync: ensureFactorScope({ sequelize, DataTypes }) },
+      indexes: [{ fields: ['credential_id'], unique: true }, { fields: ['account_id', 'scope'] }]
     }
   };
 };

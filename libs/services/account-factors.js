@@ -10,6 +10,7 @@ const { createError } = require('../utils/intl');
 const { BadRequest } = httpErrors;
 
 const METHODS = ['sms', 'email', 'totp', 'webauthn'];
+const SCOPES = ['app', 'tenant'];
 const CHALLENGE_TTL = 5 * 60 * 1000;
 const RECOVERY_REVEAL_TTL = 30 * 60 * 1000;
 const RECOVERY_REVEAL = 'recovery-reveal';
@@ -17,7 +18,7 @@ const RECOVERY_CHOICE = 'recovery-choice';
 const RECOVERY_COUNT = 8;
 
 /**
- * 账号级验证因子。应用级 MFA 和租户级 MFA 共用同一把验证器密钥、同一批恢复码和同一批本机凭证。
+ * 账号级验证因子。应用级（scope=app）和租户级（scope=tenant）各自一套验证器密钥、恢复码和本机凭证，互不通用。
  */
 module.exports = fp(async (fastify, options) => {
   const { models } = fastify[options.name];
@@ -28,6 +29,18 @@ module.exports = fp(async (fastify, options) => {
   const recoveryKey = deriveKey(options.keyEncryptionSecret, 'mfa-recovery');
 
   const accountIdOf = accountId => String(accountId);
+
+  const scopeOf = scope => {
+    if (!SCOPES.includes(scope)) {
+      throw new Error(`accountFactors scope must be one of ${SCOPES.join('/')}, got ${scope}`);
+    }
+    return scope;
+  };
+
+  const whereOf = (accountId, scope) => ({ accountId: accountIdOf(accountId), scope: scopeOf(scope) });
+
+  // challenge 表按 purpose 唯一，级别拼进 purpose，避免两边的登记 / 验证 challenge 互相覆盖
+  const purposeOf = (scope, purpose) => `${scopeOf(scope)}:${purpose}`;
 
   const relyingParty = () => {
     const url = new URL(options.origin);
@@ -42,18 +55,18 @@ module.exports = fp(async (fastify, options) => {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   };
 
-  const findTotp = accountId => models.accountTotp.findOne({ where: { accountId: accountIdOf(accountId) } });
+  const findTotp = ({ accountId, scope }) => models.accountTotp.findOne({ where: whereOf(accountId, scope) });
 
-  const status = async accountId => {
-    const row = await findTotp(accountId);
-    const webauthnCount = await models.accountWebauthn.count({ where: { accountId: accountIdOf(accountId) } });
-    const recoveryRemaining = await models.accountRecoveryCode.count({ where: { accountId: accountIdOf(accountId), usedAt: null } });
+  const status = async ({ accountId, scope }) => {
+    const row = await findTotp({ accountId, scope });
+    const webauthnCount = await models.accountWebauthn.count({ where: whereOf(accountId, scope) });
+    const recoveryRemaining = await models.accountRecoveryCode.count({ where: Object.assign(whereOf(accountId, scope), { usedAt: null }) });
     return { totpEnabled: !!(row && row.secret && row.confirmedAt), webauthnCount, recoveryRemaining };
   };
 
-  const describe = async ({ accountId, user, allowed }) => {
+  const describe = async ({ accountId, scope, user, allowed }) => {
     const configured = (allowed || []).filter(item => METHODS.includes(item));
-    const current = await status(accountId);
+    const current = await status({ accountId, scope });
     const methods = configured.filter(method => {
       if (method === 'sms') {
         return !!user?.phone;
@@ -110,33 +123,33 @@ module.exports = fp(async (fastify, options) => {
     throw createError(BadRequest, locked ? 'mfaTooManyAttempts' : 'mfaCodeInvalid');
   };
 
-  const beginTotp = async ({ accountId, user }) => {
+  const beginTotp = async ({ accountId, scope, user }) => {
     const secret = encodeBase32(crypto.randomBytes(20));
     const label = accountLabel(user) || accountIdOf(accountId);
     const { issuer, image } = relyingParty();
     const values = { pendingSecret: encrypt(options.keyEncryptionSecret, secret) };
-    const row = await findTotp(accountId);
+    const row = await findTotp({ accountId, scope });
     if (row) {
       await row.update(values);
     } else {
-      await models.accountTotp.create(Object.assign({ accountId: accountIdOf(accountId) }, values));
+      await models.accountTotp.create(Object.assign(whereOf(accountId, scope), values));
     }
     return { secret, otpauthUrl: otpauthUrl({ issuer, account: label, secret, image }) };
   };
 
-  const replaceRecovery = async accountId => {
-    const id = accountIdOf(accountId);
-    await models.accountRecoveryCode.destroy({ where: { accountId: id } });
+  const replaceRecovery = async ({ accountId, scope }) => {
+    const where = whereOf(accountId, scope);
+    await models.accountRecoveryCode.destroy({ where });
     const codes = Array.from({ length: RECOVERY_COUNT }, () => {
       const raw = crypto.randomBytes(4).toString('hex');
       return `${raw.slice(0, 4)}-${raw.slice(4)}`;
     });
-    await models.accountRecoveryCode.bulkCreate(codes.map(code => ({ accountId: id, codeHash: hashRecovery(code) })));
+    await models.accountRecoveryCode.bulkCreate(codes.map(code => Object.assign({}, where, { codeHash: hashRecovery(code) })));
     return codes;
   };
 
-  const confirmTotp = async ({ accountId, code }) => {
-    const row = await findTotp(accountId);
+  const confirmTotp = async ({ accountId, scope, code }) => {
+    const row = await findTotp({ accountId, scope });
     if (!row?.pendingSecret) {
       throw createError(BadRequest, 'appMfaFactorMissing');
     }
@@ -158,15 +171,40 @@ module.exports = fp(async (fastify, options) => {
       attempts: 0,
       lockedUntil: null
     });
-    return { recoveryCodes: await replaceRecovery(accountId), method: 'totp' };
+    return { recoveryCodes: await replaceRecovery({ accountId, scope }), method: 'totp' };
   };
 
-  const recoveryRemainingCount = accountId => models.accountRecoveryCode.count({ where: { accountId: accountIdOf(accountId), usedAt: null } });
+  const recoveryRemainingCount = ({ accountId, scope }) => models.accountRecoveryCode.count({ where: Object.assign(whereOf(accountId, scope), { usedAt: null }) });
 
-  const markRecoveryReveal = ({ accountId, uid, method }) => saveChallenge(accountId, RECOVERY_REVEAL, `${uid}:${method}`, RECOVERY_REVEAL_TTL);
+  const saveChallenge = async ({ accountId, scope, purpose, challenge, ttl = CHALLENGE_TTL }) => {
+    const where = { accountId: accountIdOf(accountId), purpose: purposeOf(scope, purpose) };
+    const values = { challenge, expiresAt: new Date(Date.now() + ttl) };
+    const row = await models.webauthnChallenge.findOne({ where });
+    if (row) {
+      await row.update(values);
+      return;
+    }
+    await models.webauthnChallenge.create(Object.assign({}, where, values));
+  };
 
-  const assertRecoveryReveal = async ({ accountId, uid, method }) => {
-    const row = await models.webauthnChallenge.findOne({ where: { accountId: accountIdOf(accountId), purpose: RECOVERY_REVEAL } });
+  const findChallenge = ({ accountId, scope, purpose }) => models.webauthnChallenge.findOne({ where: { accountId: accountIdOf(accountId), purpose: purposeOf(scope, purpose) } });
+
+  const dropChallenge = ({ accountId, scope, purpose }) => models.webauthnChallenge.destroy({ where: { accountId: accountIdOf(accountId), purpose: purposeOf(scope, purpose) } });
+
+  const takeChallenge = async ({ accountId, scope, purpose }) => {
+    const row = await findChallenge({ accountId, scope, purpose });
+    if (!row || new Date(row.expiresAt).getTime() < Date.now()) {
+      throw createError(BadRequest, 'mfaCodeExpired');
+    }
+    const challenge = row.challenge;
+    await row.destroy();
+    return challenge;
+  };
+
+  const markRecoveryReveal = ({ accountId, scope, uid, method }) => saveChallenge({ accountId, scope, purpose: RECOVERY_REVEAL, challenge: `${uid}:${method}`, ttl: RECOVERY_REVEAL_TTL });
+
+  const assertRecoveryReveal = async ({ accountId, scope, uid, method }) => {
+    const row = await findChallenge({ accountId, scope, purpose: RECOVERY_REVEAL });
     const expected = method ? `${uid}:${method}` : `${uid}:`;
     const matched = row && (method ? row.challenge === expected : String(row.challenge).startsWith(expected));
     if (!matched || new Date(row.expiresAt).getTime() < Date.now()) {
@@ -174,32 +212,32 @@ module.exports = fp(async (fastify, options) => {
     }
   };
 
-  const clearRecoveryReveal = accountId => models.webauthnChallenge.destroy({ where: { accountId: accountIdOf(accountId), purpose: RECOVERY_REVEAL } });
+  const clearRecoveryReveal = ({ accountId, scope }) => dropChallenge({ accountId, scope, purpose: RECOVERY_REVEAL });
 
-  const markRecoveryChoice = ({ accountId, uid }) => saveChallenge(accountId, RECOVERY_CHOICE, uid, RECOVERY_REVEAL_TTL);
+  const markRecoveryChoice = ({ accountId, scope, uid }) => saveChallenge({ accountId, scope, purpose: RECOVERY_CHOICE, challenge: uid, ttl: RECOVERY_REVEAL_TTL });
 
-  const hasRecoveryChoice = async ({ accountId, uid }) => {
-    const row = await models.webauthnChallenge.findOne({ where: { accountId: accountIdOf(accountId), purpose: RECOVERY_CHOICE } });
+  const hasRecoveryChoice = async ({ accountId, scope, uid }) => {
+    const row = await findChallenge({ accountId, scope, purpose: RECOVERY_CHOICE });
     return !!(row && row.challenge === String(uid) && new Date(row.expiresAt).getTime() >= Date.now());
   };
 
-  const consumeRecoveryChoice = async ({ accountId, uid }) => {
-    if (!(await hasRecoveryChoice({ accountId, uid }))) {
+  const consumeRecoveryChoice = async ({ accountId, scope, uid }) => {
+    if (!(await hasRecoveryChoice({ accountId, scope, uid }))) {
       throw createError(BadRequest, 'mfaRecoveryChoiceRequired');
     }
-    await models.webauthnChallenge.destroy({ where: { accountId: accountIdOf(accountId), purpose: RECOVERY_CHOICE } });
+    await dropChallenge({ accountId, scope, purpose: RECOVERY_CHOICE });
   };
 
-  const dropRecoveryIfNoFactor = async accountId => {
-    const current = await status(accountId);
+  const dropRecoveryIfNoFactor = async ({ accountId, scope }) => {
+    const current = await status({ accountId, scope });
     if (!current.totpEnabled && current.webauthnCount === 0) {
-      await models.accountRecoveryCode.destroy({ where: { accountId: accountIdOf(accountId) } });
-      await clearRecoveryReveal(accountId);
+      await models.accountRecoveryCode.destroy({ where: whereOf(accountId, scope) });
+      await clearRecoveryReveal({ accountId, scope });
     }
   };
 
-  const verifyTotp = async ({ accountId, code }) => {
-    const row = await findTotp(accountId);
+  const verifyTotp = async ({ accountId, scope, code }) => {
+    const row = await findTotp({ accountId, scope });
     if (!row?.secret || !row.confirmedAt) {
       throw createError(BadRequest, 'appMfaFactorMissing');
     }
@@ -218,8 +256,8 @@ module.exports = fp(async (fastify, options) => {
     return { method: 'totp' };
   };
 
-  const verifyRecovery = async ({ accountId, code }) => {
-    const rows = await models.accountRecoveryCode.findAll({ where: { accountId: accountIdOf(accountId), usedAt: null } });
+  const verifyRecovery = async ({ accountId, scope, code }) => {
+    const rows = await models.accountRecoveryCode.findAll({ where: Object.assign(whereOf(accountId, scope), { usedAt: null }) });
     const hashed = hashRecovery(code);
     const matched = rows.find(row => sameHash(row.codeHash, hashed));
     if (!matched) {
@@ -232,77 +270,58 @@ module.exports = fp(async (fastify, options) => {
     return { method: 'recovery' };
   };
 
-  const disableTotp = async ({ accountId }) => {
-    const row = await findTotp(accountId);
+  const disableTotp = async ({ accountId, scope }) => {
+    const row = await findTotp({ accountId, scope });
     if (row) {
       await row.update({ secret: null, pendingSecret: null, confirmedAt: null, lastStep: null, attempts: 0, lockedUntil: null });
     }
-    await dropRecoveryIfNoFactor(accountId);
+    await dropRecoveryIfNoFactor({ accountId, scope });
   };
 
-  const regenerateRecovery = async ({ accountId, code }) => {
-    await verifyTotp({ accountId, code });
-    return { recoveryCodes: await replaceRecovery(accountId) };
+  const regenerateRecovery = async ({ accountId, scope, code }) => {
+    await verifyTotp({ accountId, scope, code });
+    return { recoveryCodes: await replaceRecovery({ accountId, scope }) };
   };
 
-  const resetRecoveryCodes = async ({ accountId, uid }) => {
-    await assertRecoveryReveal({ accountId, uid });
-    return { recoveryCodes: await replaceRecovery(accountId) };
+  const resetRecoveryCodes = async ({ accountId, scope, uid }) => {
+    await assertRecoveryReveal({ accountId, scope, uid });
+    return { recoveryCodes: await replaceRecovery({ accountId, scope }) };
   };
 
-  const consumeRecoveryReveal = async ({ accountId, uid, method }) => {
+  const consumeRecoveryReveal = async ({ accountId, scope, uid, method }) => {
     if (method !== 'totp' && method !== 'webauthn') {
       throw createError(BadRequest, 'appMfaMethodRejected');
     }
-    await assertRecoveryReveal({ accountId, uid, method });
-    await clearRecoveryReveal(accountId);
+    await assertRecoveryReveal({ accountId, scope, uid, method });
+    await clearRecoveryReveal({ accountId, scope });
   };
 
-  const saveChallenge = async (accountId, purpose, challenge, ttl = CHALLENGE_TTL) => {
-    const values = { challenge, expiresAt: new Date(Date.now() + ttl) };
-    const row = await models.webauthnChallenge.findOne({ where: { accountId: accountIdOf(accountId), purpose } });
-    if (row) {
-      await row.update(values);
-      return;
-    }
-    await models.webauthnChallenge.create(Object.assign({ accountId: accountIdOf(accountId), purpose }, values));
-  };
-
-  const takeChallenge = async (accountId, purpose) => {
-    const row = await models.webauthnChallenge.findOne({ where: { accountId: accountIdOf(accountId), purpose } });
-    if (!row || new Date(row.expiresAt).getTime() < Date.now()) {
-      throw createError(BadRequest, 'mfaCodeExpired');
-    }
-    const challenge = row.challenge;
-    await row.destroy();
-    return challenge;
-  };
-
-  const listWebauthn = async accountId => {
-    const rows = await models.accountWebauthn.findAll({ where: { accountId: accountIdOf(accountId) }, order: [['id', 'ASC']] });
+  const listWebauthn = async ({ accountId, scope }) => {
+    const rows = await models.accountWebauthn.findAll({ where: whereOf(accountId, scope), order: [['id', 'ASC']] });
     return rows.map(row => ({ id: row.id, createdAt: row.createdAt }));
   };
 
-  const registrationOptions = async ({ accountId, user }) => {
+  const registrationOptions = async ({ accountId, scope, user }) => {
     const { rpID, issuer } = relyingParty();
     const label = accountLabel(user) || accountIdOf(accountId);
-    const existing = await models.accountWebauthn.findAll({ where: { accountId: accountIdOf(accountId) } });
+    const existing = await models.accountWebauthn.findAll({ where: whereOf(accountId, scope) });
     const publicKey = await generateRegistrationOptions({
       rpName: issuer,
       rpID,
-      userID: accountIdOf(accountId),
+      // 两个级别各登记各的凭证，userID 带上级别，认证器即便存成可发现凭证也不会互相覆盖
+      userID: `${accountIdOf(accountId)}:${scopeOf(scope)}`,
       userName: label,
       userDisplayName: user?.nickname || label,
       attestationType: 'none',
       authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
       excludeCredentials: existing.map(item => ({ id: Buffer.from(item.credentialId, 'base64url'), type: 'public-key' }))
     });
-    await saveChallenge(accountId, 'registration', publicKey.challenge);
+    await saveChallenge({ accountId, scope, purpose: 'registration', challenge: publicKey.challenge });
     return publicKey;
   };
 
-  const authenticationOptions = async ({ accountId }) => {
-    const rows = await models.accountWebauthn.findAll({ where: { accountId: accountIdOf(accountId) } });
+  const authenticationOptions = async ({ accountId, scope }) => {
+    const rows = await models.accountWebauthn.findAll({ where: whereOf(accountId, scope) });
     if (rows.length === 0) {
       throw createError(BadRequest, 'appMfaFactorMissing');
     }
@@ -312,12 +331,12 @@ module.exports = fp(async (fastify, options) => {
       userVerification: 'required',
       allowCredentials: rows.map(item => ({ id: Buffer.from(item.credentialId, 'base64url'), type: 'public-key' }))
     });
-    await saveChallenge(accountId, 'authentication', publicKey.challenge);
+    await saveChallenge({ accountId, scope, purpose: 'authentication', challenge: publicKey.challenge });
     return publicKey;
   };
 
-  const verifyRegistration = async ({ accountId, response }) => {
-    const expectedChallenge = await takeChallenge(accountId, 'registration');
+  const verifyRegistration = async ({ accountId, scope, response }) => {
+    const expectedChallenge = await takeChallenge({ accountId, scope, purpose: 'registration' });
     const { origin, rpID } = relyingParty();
     let verification;
     try {
@@ -329,20 +348,21 @@ module.exports = fp(async (fastify, options) => {
       throw createError(BadRequest, 'appMfaWebauthnFailed');
     }
     const info = verification.registrationInfo;
-    await models.accountWebauthn.create({
-      accountId: accountIdOf(accountId),
-      credentialId: Buffer.from(info.credentialID).toString('base64url'),
-      publicKey: Buffer.from(info.credentialPublicKey).toString('base64url'),
-      counter: info.counter || 0
-    });
-    const recoveryCodes = (await recoveryRemainingCount(accountId)) === 0 ? await replaceRecovery(accountId) : null;
+    await models.accountWebauthn.create(
+      Object.assign(whereOf(accountId, scope), {
+        credentialId: Buffer.from(info.credentialID).toString('base64url'),
+        publicKey: Buffer.from(info.credentialPublicKey).toString('base64url'),
+        counter: info.counter || 0
+      })
+    );
+    const recoveryCodes = (await recoveryRemainingCount({ accountId, scope })) === 0 ? await replaceRecovery({ accountId, scope }) : null;
     return { method: 'webauthn', recoveryCodes };
   };
 
-  const verifyAuthentication = async ({ accountId, response }) => {
-    const expectedChallenge = await takeChallenge(accountId, 'authentication');
+  const verifyAuthentication = async ({ accountId, scope, response }) => {
+    const expectedChallenge = await takeChallenge({ accountId, scope, purpose: 'authentication' });
     const credentialId = response?.id;
-    const row = credentialId ? await models.accountWebauthn.findOne({ where: { accountId: accountIdOf(accountId), credentialId } }) : null;
+    const row = credentialId ? await models.accountWebauthn.findOne({ where: Object.assign(whereOf(accountId, scope), { credentialId }) }) : null;
     if (!row) {
       throw createError(BadRequest, 'appMfaWebauthnFailed');
     }
@@ -371,21 +391,22 @@ module.exports = fp(async (fastify, options) => {
     return { method: 'webauthn' };
   };
 
-  // 管理端「重置应用级二次验证」：清空验证器 / 本机凭证 / 恢复码，下次须重新绑定
-  const resetAll = async ({ accountId }) => {
-    const id = accountIdOf(accountId);
-    await models.accountTotp.destroy({ where: { accountId: id } });
-    await models.accountWebauthn.destroy({ where: { accountId: id } });
-    await models.accountRecoveryCode.destroy({ where: { accountId: id } });
-    await models.webauthnChallenge.destroy({ where: { accountId: id } });
+  // 管理端「重置二次验证」：只清本级别的验证器 / 本机凭证 / 恢复码，下次须重新绑定；另一级别不受影响
+  const resetAll = async ({ accountId, scope }) => {
+    const where = whereOf(accountId, scope);
+    await models.accountTotp.destroy({ where });
+    await models.accountWebauthn.destroy({ where });
+    await models.accountRecoveryCode.destroy({ where });
+    const { Op } = fastify.sequelize.Sequelize;
+    await models.webauthnChallenge.destroy({ where: { accountId: accountIdOf(accountId), purpose: { [Op.like]: `${scopeOf(scope)}:%` } } });
   };
 
-  const removeWebauthn = async ({ accountId, id }) => {
-    const count = await models.accountWebauthn.destroy({ where: { id, accountId: accountIdOf(accountId) } });
+  const removeWebauthn = async ({ accountId, scope, id }) => {
+    const count = await models.accountWebauthn.destroy({ where: Object.assign(whereOf(accountId, scope), { id }) });
     if (count === 0) {
       throw createError(BadRequest, 'appMfaFactorMissing');
     }
-    await dropRecoveryIfNoFactor(accountId);
+    await dropRecoveryIfNoFactor({ accountId, scope });
   };
 
   const cleanup = async () => {
@@ -395,6 +416,7 @@ module.exports = fp(async (fastify, options) => {
 
   fastify[options.name].services.accountFactors = {
     METHODS,
+    SCOPES,
     status,
     describe,
     assertAllowed,

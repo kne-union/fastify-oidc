@@ -20,6 +20,22 @@ const addTestRoutes = fastify => {
   const { authenticate } = fastify.oidc;
   fastify.get('/api/me', { onRequest: [authenticate.user] }, async request => ({ user: Object.assign({}, request.user, { payload: undefined }), userInfo: request.userInfo }));
   fastify.get('/api/tenant-me', { onRequest: [authenticate.user, authenticate.tenantUser] }, async request => request.tenantUserInfo);
+  // 与真实 @kne/fastify-tenant 的 authenticate.tenantUser 一致：令牌无租户时用 request.userInfo 回落默认租户
+  if (fastify.tenant) {
+    fastify.get(
+      '/api/host-tenant-me',
+      {
+        onRequest: [
+          authenticate.user,
+          async request => {
+            const tenantId = request.authenticatePayload?.tenantId;
+            request.tenantUserInfo = await fastify.tenant.services.user.getTenantUserInfo(tenantId ? Object.assign({}, request.userInfo, { tenantId }) : request.userInfo);
+          }
+        ]
+      },
+      async request => request.tenantUserInfo
+    );
+  }
   fastify.get('/api/need-permission', { onRequest: [authenticate.user, authenticate.permission('order:read')] }, async () => ({ ok: true }));
   fastify.get('/api/admin-only', { onRequest: [authenticate.user, authenticate.admin] }, async () => ({ ok: true }));
   fastify.get('/api/service-only', { onRequest: [authenticate.client('user:read')] }, async request => ({ clientId: request.user.clientId }));

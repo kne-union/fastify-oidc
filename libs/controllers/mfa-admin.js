@@ -4,7 +4,7 @@ const { createError } = require('../utils/intl');
 const { empty, success } = require('../schema/response');
 
 /**
- * 租户管理员重置成员的租户级 MFA 通过态（不拆应用级共用设备凭证）
+ * 租户管理员重置成员：清租户级凭证与通过态，应用级凭证不受影响
  */
 module.exports = fp(async (fastify, options) => {
   if (!options.runtime.idpEnabled) {
@@ -21,8 +21,8 @@ module.exports = fp(async (fastify, options) => {
       schema: {
         'x-mcp-deny': true,
         tags: ['OIDC-租户MFA'],
-        summary: '重置租户用户二次验证通过态',
-        description: '清除该账号的租户级 MFA 通过记录；仅当前租户已开启 MFA 时可用。不删除应用级验证器/本机凭证',
+        summary: '重置租户用户二次验证（解绑）',
+        description: '清除该账号租户级的验证器 / 本机凭证 / 恢复码以及租户级 MFA 通过记录，下次须重新绑定；仅当前租户已开启 MFA 时可用。不影响应用级凭证',
         body: {
           type: 'object',
           required: ['userId'],

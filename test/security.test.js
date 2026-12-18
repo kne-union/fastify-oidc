@@ -133,7 +133,7 @@ describe('@kne/fastify-oidc 安全与管理', function () {
     it('should not allow tenant or consent submission before login', async () => {
       await atInteraction(async (uid, browser) => {
         const base = `${app.origin}/api/oidc/interaction/${uid}`;
-        expect(await postError(browser, `${base}/tenant`, { tenantId: 'tenant-a' })).to.deep.equal({ status: 400, message: '当前步骤为 login，不能执行 tenant' });
+        expect(await postError(browser, `${base}/tenant`, { tenantId: 'tenant-a' })).to.deep.equal({ status: 400, message: '当前步骤为 login，不能执行 tenant|mfa' });
         expect(await postError(browser, `${base}/confirm`)).to.deep.equal({ status: 400, message: '当前步骤为 login，不能执行 consent' });
       });
     });

@@ -146,6 +146,32 @@ describe('@kne/fastify-oidc 租户短信 MFA', function () {
     expect(tenantIdOf(expired.tokens)).to.equal('tenant-c');
   });
 
+  it('另一浏览器（新 OIDC 会话）不能复用本账号已通过的租户 MFA', async () => {
+    await clearMfa('2001');
+    const first = await loginAs({ credentials: zhangsan, tenantId: 'tenant-a' });
+    expect(first.onInteraction.steps).to.deep.equal(['login', 'tenant', 'mfa']);
+    expect(tenantIdOf(first.tokens)).to.equal('tenant-a');
+
+    const second = await loginAs({ browser: createBrowser(), credentials: zhangsan, tenantId: 'tenant-a' });
+    expect(second.onInteraction.steps).to.deep.equal(['login', 'tenant', 'mfa']);
+    expect(tenantIdOf(second.tokens)).to.equal('tenant-a');
+  });
+
+  it('同会话密码重登后须重新完成租户 MFA', async () => {
+    await clearMfa('2001');
+    const first = await loginAs({ credentials: zhangsan, tenantId: 'tenant-a' });
+    expect(first.onInteraction.steps).to.include('mfa');
+
+    const again = await loginAs({
+      browser: first.browser,
+      credentials: zhangsan,
+      tenantId: 'tenant-a',
+      extra: { prompt: 'login', max_age: '0' }
+    });
+    expect(again.onInteraction.steps).to.include('login');
+    expect(again.onInteraction.steps).to.include('mfa');
+  });
+
   it('未验证时 prompt=none 静默切到开启 MFA 的租户返回 interaction_required', async () => {
     await clearMfa('2001');
     const { browser } = await loginAs({ credentials: zhangsan, tenantId: 'tenant-b' });

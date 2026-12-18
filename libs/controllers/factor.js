@@ -82,28 +82,28 @@ module.exports = fp(async (fastify, options) => {
       }
     },
     wrap(async request => {
-      const current = await services.accountFactors.status(accountId(request));
-      return { totpEnabled: current.totpEnabled, recoveryRemaining: current.recoveryRemaining, webauthn: await services.accountFactors.listWebauthn(accountId(request)) };
+      const current = await services.accountFactors.status({ accountId: accountId(request), scope: 'app' });
+      return { totpEnabled: current.totpEnabled, recoveryRemaining: current.recoveryRemaining, webauthn: await services.accountFactors.listWebauthn({ accountId: accountId(request), scope: 'app' }) };
     })
   );
 
   fastify.post(
     `${accountBase}/totp/begin`,
     { onRequest: [authenticate.user], schema: { 'x-mcp-deny': true, tags: ['OIDC-应用级MFA'], summary: '开始绑定验证器，返回 otpauth 地址和明文密钥', response: documented('绑定参数') } },
-    wrap(async request => services.accountFactors.beginTotp({ accountId: accountId(request), user: await userOf(request) }))
+    wrap(async request => services.accountFactors.beginTotp({ scope: 'app', accountId: accountId(request), user: await userOf(request) }))
   );
 
   fastify.post(
     `${accountBase}/totp/confirm`,
     { onRequest: [authenticate.user], schema: { 'x-mcp-deny': true, tags: ['OIDC-应用级MFA'], summary: '用动态码确认验证器，恢复码只返回这一次', body: codeBody, response: documented('确认结果') } },
-    wrap(async request => services.accountFactors.confirmTotp({ accountId: accountId(request), code: request.body.code }))
+    wrap(async request => services.accountFactors.confirmTotp({ scope: 'app', accountId: accountId(request), code: request.body.code }))
   );
 
   fastify.post(
     `${accountBase}/totp/disable`,
     { onRequest: [authenticate.user], schema: { 'x-mcp-deny': true, tags: ['OIDC-应用级MFA'], summary: '关闭验证器并作废恢复码', response: documented('已关闭') } },
     wrap(async request => {
-      await services.accountFactors.disableTotp({ accountId: accountId(request) });
+      await services.accountFactors.disableTotp({ scope: 'app', accountId: accountId(request) });
       return {};
     })
   );
@@ -114,7 +114,7 @@ module.exports = fp(async (fastify, options) => {
       onRequest: [authenticate.user],
       schema: { 'x-mcp-deny': true, tags: ['OIDC-应用级MFA'], summary: '用当前动态码换一批新的恢复码', body: codeBody, response: success('新恢复码', { type: 'object', properties: { recoveryCodes: any('明文恢复码，只返回这一次') } }) }
     },
-    wrap(async request => services.accountFactors.regenerateRecovery({ accountId: accountId(request), code: request.body.code }))
+    wrap(async request => services.accountFactors.regenerateRecovery({ scope: 'app', accountId: accountId(request), code: request.body.code }))
   );
 
   fastify.post(
@@ -123,7 +123,7 @@ module.exports = fp(async (fastify, options) => {
     wrap(async request => {
       const id = accountId(request);
       const register = request.body?.enroll !== false;
-      const publicKey = register ? await services.accountFactors.registrationOptions({ accountId: id, user: await userOf(request) }) : await services.accountFactors.authenticationOptions({ accountId: id });
+      const publicKey = register ? await services.accountFactors.registrationOptions({ scope: 'app', accountId: id, user: await userOf(request) }) : await services.accountFactors.authenticationOptions({ scope: 'app', accountId: id });
       return { enroll: register, publicKey };
     })
   );
@@ -134,9 +134,9 @@ module.exports = fp(async (fastify, options) => {
     wrap(async request => {
       const id = accountId(request);
       if (request.body.enroll === false) {
-        return services.accountFactors.verifyAuthentication({ accountId: id, response: request.body.response });
+        return services.accountFactors.verifyAuthentication({ scope: 'app', accountId: id, response: request.body.response });
       }
-      return services.accountFactors.verifyRegistration({ accountId: id, response: request.body.response });
+      return services.accountFactors.verifyRegistration({ scope: 'app', accountId: id, response: request.body.response });
     })
   );
 
@@ -153,7 +153,7 @@ module.exports = fp(async (fastify, options) => {
       }
     },
     wrap(async request => {
-      await services.accountFactors.removeWebauthn({ accountId: accountId(request), id: request.params.id });
+      await services.accountFactors.removeWebauthn({ scope: 'app', accountId: accountId(request), id: request.params.id });
       return { removed: 'ok' };
     })
   );

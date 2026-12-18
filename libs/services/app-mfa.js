@@ -9,7 +9,8 @@ const { BadRequest } = httpErrors;
 
 /**
  * 应用级 MFA 的验证码和通过记录。与租户短信挑战、session_mfa 分开，避免同一次登录里两个步骤互相覆盖。
- * 通过时间按账号保留。是否再验证只看距上次通过是否超过 maxAge，和这次有没有登录、退出无关。
+ * 通过态按 OIDC Session.uid 保留。是否再验证只看「本会话」距上次通过是否超过 maxAge；
+ * 新会话 / 新设备必须重新验证。管理端重置会清验证器等凭证并清通过态。
  */
 module.exports = fp(async (fastify, options) => {
   const { models } = fastify[options.name];
@@ -98,14 +99,15 @@ module.exports = fp(async (fastify, options) => {
     return { method: challenge.method };
   };
 
-  const getSessionVerifiedAt = async ({ accountId }) => {
-    if (!accountId) {
+  const getSessionVerifiedAt = async ({ sessionUid, accountId }) => {
+    if (!sessionUid) {
       return null;
     }
-    const item = await models.sessionAppMfa.findOne({
-      where: { accountId: String(accountId) },
-      order: [['verifiedAt', 'DESC']]
-    });
+    const where = { sessionUid: String(sessionUid) };
+    if (accountId) {
+      where.accountId = String(accountId);
+    }
+    const item = await models.sessionAppMfa.findOne({ where });
     return item ? item.verifiedAt : null;
   };
 
@@ -123,12 +125,14 @@ module.exports = fp(async (fastify, options) => {
     await models.sessionAppMfa.destroy({ where: { sessionUid } });
   };
 
-  const isFresh = async ({ accountId }) => {
-    const verifiedAt = await getSessionVerifiedAt({ accountId });
+  const isFresh = async ({ sessionUid, accountId }) => {
+    const verifiedAt = await getSessionVerifiedAt({ sessionUid, accountId });
     if (!verifiedAt || !options.appMfa) {
       return false;
     }
-    return Date.now() - new Date(verifiedAt).getTime() <= options.appMfa.maxAge * 1000;
+    const age = Number(options.appMfa.maxAge);
+    const ttl = Number.isFinite(age) && age > 0 ? Math.floor(age) : 86400;
+    return Date.now() - new Date(verifiedAt).getTime() <= ttl * 1000;
   };
 
   // audience=admin 不在登录或进租户时出现，只在 acr_values=app_mfa 的提权授权里出现
@@ -166,10 +170,10 @@ module.exports = fp(async (fastify, options) => {
     await models.sessionAppMfa.destroy({ where: { verifiedAt: { [Op.lt]: cutoff } } });
   };
 
-  // 管理端重置：清凭证 + 应用级通过态；下次须重新绑定并验证
+  // 管理端重置（解绑）：清应用级凭证 + 应用级通过态；下次须重新绑定并验证。租户级凭证不受影响
   const resetAccount = async ({ accountId }) => {
     const id = String(accountId);
-    await fastify[options.name].services.accountFactors.resetAll({ accountId: id });
+    await fastify[options.name].services.accountFactors.resetAll({ accountId: id, scope: 'app' });
     await models.sessionAppMfa.destroy({ where: { accountId: id } });
     await models.appMfaChallenge.destroy({ where: { accountId: id } });
   };

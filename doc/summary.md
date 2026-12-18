@@ -88,7 +88,36 @@ token 中的租户相关 claim 以命名空间为前缀（默认 `${ORIGIN}/`，
 
 #### 资源侧三路闸门（与交互提示并列）
 
-账号密码登录拿到令牌后：
+账号密码登录拿到令牌后，三路权限**并列**校验（哪路未完成只卡对应那类接口）：
+
+```mermaid
+flowchart TD
+  pwd[账号密码登录成功] --> token[拿到基础登录态令牌]
+
+  token --> p1[获取 userInfo]
+  token --> p2[获取超级管理员信息]
+  token --> p3[获取租户用户信息]
+
+  p1 --> appMfaUser{"需要应用级 MFA 且未完成?"}
+  p2 --> appMfaAdmin{"需要应用级 MFA 且未完成?"}
+  p3 --> tenantBound{"已绑定所属租户?"}
+
+  appMfaUser -->|是| denyUser[拒绝: 用户类接口无权]
+  appMfaUser -->|否| allowUser[用户类接口授权通过]
+  appMfaAdmin -->|是| denyAdmin[拒绝: 超管类接口无权]
+  appMfaAdmin -->|否| allowAdmin[超管类接口授权通过]
+
+  tenantBound -->|否| denyNoTenant[无租户上下文: 租户类接口不通过]
+  tenantBound -->|是| tenantMfa{"所属租户需要租户级 MFA 且未完成?"}
+  tenantMfa -->|是| denyTenant[拒绝: 租户类接口无权]
+  tenantMfa -->|否| allowTenant[租户类接口授权通过]
+```
+
+并行关系：
+
+- **获取 userInfo** 与 **获取超级管理员信息**：并列，各自判 **应用级 MFA**（`OIDC_APP_MFA` 为 `off` / `admin` / `all`）
+- **获取租户用户信息**：另判 **所属租户是否要租户级 MFA**
+- 未完成时接口返回 403（`appMfaRequired` / `mfaRequired`），由前端 step-up 完成对应 MFA，互不串台
 
 | 权限路 | 触发点 | MFA |
 |--------|--------|-----|
@@ -98,7 +127,9 @@ token 中的租户相关 claim 以命名空间为前缀（默认 `${ORIGIN}/`，
 
 平台超管授权未带 `tenant_id`、本轮未选租户时：不自动绑定单租户，交互层也不因残留租户弹出租户 MFA（硬闸门仍在 `authenticate.tenantUser`）。
 
-管理端：`POST /api/oidc/admin/app-mfa/reset` 清应用级凭证与通过态；`POST /api/oidc/tenant/mfa/reset` 只清租户级通过态。公开 `GET /api/oidc/config` 含 `appMfaAudience`。
+应用级与租户级的验证器、本机凭证、恢复码各自一套（按 `scope` 区分），在一级绑定的验证器不能用于另一级验证。
+
+管理端：`POST /api/oidc/admin/app-mfa/reset` **解绑**应用级凭证与通过态；`POST /api/oidc/admin/tenant-mfa/reset`、`POST /api/oidc/tenant/mfa/reset` **解绑**租户级凭证与通过态。两级重置互不影响。公开 `GET /api/oidc/config` 含 `appMfaAudience`。
 
 #### 租户 MFA
 
@@ -107,8 +138,8 @@ token 中的租户相关 claim 以命名空间为前缀（默认 `${ORIGIN}/`，
 | 情况 | 行为 |
 |------|------|
 | 租户未开启 MFA，或宿主 fastify-tenant 版本没有 MFA 设置 | 跳过 |
-| 距上次 MFA 验证未超过该租户的 `maxAge`（秒） | 跳过。与是否退出登录无关；切到另一个开启 MFA 的租户时，按该租户的 `maxAge` 判断。`0` 按默认 `86400` |
-| 超过 `maxAge` 或从未验证 | 要求完成本次验证后才能进入（`prompt=none` 时返回 `interaction_required`）。只允许短信时自动发短信 |
+| 本 OIDC 会话距上次 MFA 验证未超过该租户的 `maxAge`（秒） | 跳过。通过态按 `Session.uid`，不跨设备/会话；退出后新会话须重验。同会话切到另一个开启 MFA 的租户时，按该租户的 `maxAge` 判断。`0` 按默认 `86400` |
+| 超过 `maxAge`、从未验证、或新会话 | 要求完成本次验证后才能进入（`prompt=none` 时返回 `interaction_required`）。只允许短信时自动发短信 |
 | 只允许短信且账号没有手机号 | `mfa/send` 以 `access_denied` 结束授权 |
 
 - 验证码通过 fastify-account 的 `sendVerificationCode` 发送（`type` 默认 `6`），宿主的 `sendMessage` 必须处理该类型的短信，否则验证码发不出去

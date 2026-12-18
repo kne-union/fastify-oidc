@@ -123,6 +123,92 @@ describe('@kne/fastify-oidc MFA 三路闸门', function () {
     });
   });
 
+  describe('超管多租户不带 tenant_id 登录：租户插件回落默认租户也要过租户 MFA', () => {
+    let app, as, clientId, redirectUri, audience;
+    const lastCode = () => app.fastify.account.sentCodes[app.fastify.account.sentCodes.length - 1];
+
+    before(async () => {
+      app = await createApp({
+        users: USERS,
+        tenant: {
+          options: {
+            memberships: {
+              9001: [
+                { id: 'tu-1', tenantId: 'tenant-mfa', name: 'MFA 租户' },
+                { id: 'tu-3', tenantId: 'tenant-plain', name: '普通租户' }
+              ]
+            },
+            mfa: { 'tenant-mfa': { enabled: true, maxAge: 60 } }
+          }
+        }
+      });
+      clientId = 'oidc-spa';
+      redirectUri = `${app.origin}/oidc-callback`;
+      audience = `${app.origin}/api`;
+      as = await discover(`${app.origin}/oidc`);
+    });
+
+    after(async () => {
+      await app.fastify.close();
+    });
+
+    const run = (browser, extra) => {
+      const steps = [];
+      return login({
+        as,
+        browser,
+        clientId,
+        redirectUri,
+        resource: audience,
+        extra,
+        onInteraction: async uid => {
+          const base = `${app.origin}/api/oidc/interaction/${uid}`;
+          const details = await (await browser.request(`${base}/details`)).json();
+          steps.push(details.prompt.name);
+          if (details.prompt.name === 'login') {
+            return (await browser.json(`${base}/login`, { email: 'admin@test.com', password: 'pwd-1' })).redirectTo;
+          }
+          if (details.prompt.name === 'tenant') {
+            return (await browser.json(`${base}/tenant`, { tenantId: 'tenant-mfa' })).redirectTo;
+          }
+          if (details.prompt.name === 'mfa') {
+            await browser.json(`${base}/mfa/send`);
+            return (await browser.json(`${base}/mfa/verify`, { code: lastCode().code })).redirectTo;
+          }
+          if (details.prompt.name === 'consent') {
+            return (await browser.json(`${base}/confirm`)).redirectTo;
+          }
+          throw new Error(`unexpected prompt ${details.prompt.name}`);
+        }
+      }).then(tokens => ({ tokens, steps }));
+    };
+
+    it('令牌无租户时回落到开启 MFA 的默认租户被拒；带 acr_values=tenant_mfa 选租户并验证后放行', async () => {
+      const browser = createBrowser();
+      const first = await run(browser);
+      expect(first.steps).to.not.include('mfa');
+      expect(decodeJwt(first.tokens.access_token)[`${app.origin}/tenant_id`]).to.equal(undefined);
+      const denied = await browser.request(`${app.origin}/api/host-tenant-me`, {
+        headers: { Authorization: `Bearer ${first.tokens.access_token}` }
+      });
+      expect(denied.status).to.equal(403);
+      const body = await denied.json();
+      expect(body.messageId || body.msg || body.message).to.match(/mfaRequired|租户级安全验证/);
+
+      const stepUp = await run(browser, { acr_values: 'tenant_mfa' });
+      expect(stepUp.steps).to.include('tenant');
+      expect(stepUp.steps).to.include('mfa');
+      expect(decodeJwt(stepUp.tokens.access_token)[`${app.origin}/tenant_id`]).to.equal('tenant-mfa');
+      const ok = await browser.request(`${app.origin}/api/host-tenant-me`, {
+        headers: { Authorization: `Bearer ${stepUp.tokens.access_token}` }
+      });
+      expect(ok.status).to.equal(200);
+
+      const other = await run(createBrowser(), { tenant_id: 'tenant-mfa' });
+      expect(other.steps).to.include('mfa');
+    });
+  });
+
   describe('应用级 MFA=all 时用户接口闸门', () => {
     let app, as, clientId, redirectUri, audience;
 

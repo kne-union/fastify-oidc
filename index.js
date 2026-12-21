@@ -243,3 +243,5 @@ module.exports = fp(
     name: 'fastify-oidc'
   }
 );
+
+module.exports.AUTH_ACTION_CODES = require('./libs/utils/error-codes').AUTH_ACTION_CODES;

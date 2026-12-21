@@ -6,6 +6,7 @@ module.exports = {
   clientTokenRequired: '该接口只允许 client 令牌调用',
   userNotAuthenticated: '请先完成用户认证',
   tenantNotSelected: '当前登录未选择租户',
+  tenantUnavailable: '当前租户已不可用，请重新选择租户',
   accountPluginMissing: '未安装 fastify-account，无法校验管理员权限',
   scopeMissing: '缺少 scope: {scopes}',
   permissionMissing: '缺少权限: {permissions}',

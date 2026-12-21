@@ -1,4 +1,5 @@
 const fp = require('fastify-plugin');
+const { Forbidden } = require('http-errors');
 
 const mergeModules = (target, modules = []) => {
   modules.forEach(module => {
@@ -122,6 +123,10 @@ module.exports = fp(async (fastify, { memberships = {}, pendingMembers = {}, ten
           const item = listOf(id).find(member => member.tenantId === String(tenantId)) || listOf(id)[0];
           if (!item) {
             throw new Error('用户不属于任何租户');
+          }
+          // 与真实 fastify-tenant 的 enrichTenantUserInfo 一致：成员停用时 403 tenantUserUnavailable
+          if ((item.status || 'open') !== 'open') {
+            throw Object.assign(new Forbidden('租户用户不可用'), { messageScope: '@kne/fastify-tenant', messageId: 'tenantUserUnavailable' });
           }
           return {
             id: item.id,

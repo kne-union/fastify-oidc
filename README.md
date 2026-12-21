@@ -509,7 +509,7 @@ oidc-provider 9.x 为 ESM 包，本插件通过动态 `import()` 加载，要求
 | 端点 | 路径 | 说明 |
 |------|------|------|
 | discovery | `GET /oidc/.well-known/openid-configuration` | 元数据 |
-| authorization | `GET /oidc/auth` | 授权请求，额外支持 `tenant_id` 参数 |
+| authorization | `GET /oidc/auth` | 授权请求，额外支持 `tenant_id` 参数；`acr_values` 支持 `app_mfa` / `tenant_mfa` / `tenant_select`，见「鉴权错误码」 |
 | token | `POST /oidc/token` | authorization_code / refresh_token / client_credentials / token-exchange |
 | jwks | `GET /oidc/jwks` | 公钥集 |
 | userinfo | `GET /oidc/me` | 用户信息（需 issuer 作为 aud 的 token） |
@@ -1058,6 +1058,27 @@ standalone 应用自己是 IdP，用户和租户都在本地维护。它与主�
 - 同一个人在本地和平台各有账号时是两个用户，不做合并。
 - 平台登记该应用时用 `register({ tenantMode: 'independent', tenantSyncUri: '{应用}/api/oidc/tenant-sync', ... })`，平台租户变更后会推送通知，应用按平台验签后回拉。
 - 平台用户直接打开应用登录：前端请求 `/api/oidc/config?iss={平台 issuer}`（或 `?platform={平台 origin}`）拿到平台的 issuer / client_id / audience 后发起授权；不带参数时仍用本地 IdP。
+
+##### 鉴权错误码
+
+需要前端跳转的错误除 `message` / `messageId` 外还带数字 `code`。fastify 原生错误响应里 `code` 是字符串，经 `@kne/fastify-response-data-format` 输出为整数 `body.code`。HTTP 状态不变。
+
+| code | HTTP | messageId | 前端动作 |
+|------|------|-----------|----------|
+| `40001` | 400 | `interactionExpired` / `interactionMismatch` / `interactionPromptMismatch` | 交互页重新发起授权 |
+| `40301` | 403 | `appMfaRequired` | 带 `acr_values=app_mfa` 重新授权 |
+| `40302` | 403 | `mfaRequired` | 令牌有租户时带 `tenant_id`，否则带 `acr_values=tenant_mfa` 重新授权 |
+| `40303` | 403 | `tenantNotSelected`；令牌里的租户已不可用：本地 fastify-tenant 的 `tenantUnavailable` / `tenantUserUnavailable` / `defaultTenantNotSet`，`tenantSource: 'remote'` 时主项目查不到该成员为 `tenantUnavailable` | 带 `acr_values=tenant_select` 重新授权；超管多租户时也会进入选租户，选定的租户开启 MFA 时一并验证 |
+
+其它 401（令牌缺失、失效、吊销、DPoP 校验失败）的 `body.code` 为 `401`，前端重新登录；其它 403（scope、权限不足等）的 `body.code` 为 `403`，前端只提示、不跳转。
+
+```js
+// 前后端共用同一份取值
+const { AUTH_ACTION_CODES } = require('@kne/fastify-oidc');
+// { interactionLost: 40001, appMfaRequired: 40301, tenantMfaRequired: 40302, tenantSelectRequired: 40303 }
+```
+
+> **关键设计**：前端只按 `code` 分发，不比对 `msg`。文案随语言和措辞变化，`messageId` 会被 response-data-format 丢弃，只有 `code` 能稳定到达前端。
 
 ##### 国际化
 

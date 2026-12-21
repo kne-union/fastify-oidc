@@ -1,4 +1,5 @@
 const locale = require('../locale');
+const { MESSAGE_CODES } = require('./error-codes');
 
 const FALLBACK_LOCALE = 'zh-CN';
 
@@ -10,12 +11,14 @@ const format = (template, values) => template.replace(/\{(\w+)\}/g, (match, key)
 const fallbackMessage = (messageId, messageValues) => format(locale[FALLBACK_LOCALE][messageId] || messageId, messageValues);
 
 /**
- * 创建带 messageId 的错误：message 先取内置中文，经 translator 按请求语言替换
+ * 创建带 messageId 的错误：message 先取内置中文，经 translator 按请求语言替换。
+ * 需要前端跳转的错误带数字 code（fastify 错误序列化要求字符串），见 error-codes.js
  */
 const createError = (ErrorClass, messageId, messageValues) => {
   const message = fallbackMessage(messageId, messageValues);
   const error = ErrorClass ? new ErrorClass(message) : new Error(message);
-  return Object.assign(error, { messageScope: MESSAGE_SCOPE, messageId, messageValues });
+  const code = MESSAGE_CODES[messageId];
+  return Object.assign(error, { messageScope: MESSAGE_SCOPE, messageId, messageValues }, code ? { code: String(code) } : null);
 };
 
 /**

@@ -13,6 +13,17 @@ describe('@kne/fastify-oidc 国际化', function () {
     expect(error.statusCode).to.equal(403);
     expect(error.messageId).to.equal('scopeMissing');
     expect(error.message).to.equal('缺少 scope: a b');
+    expect(error.code).to.equal(undefined);
+  });
+
+  it('createError should carry action code for errors that need a redirect', () => {
+    const { AUTH_ACTION_CODES } = require('../index');
+    expect(createError(httpErrors.Forbidden, 'appMfaRequired').code).to.equal(String(AUTH_ACTION_CODES.appMfaRequired));
+    expect(createError(httpErrors.Forbidden, 'mfaRequired').code).to.equal('40302');
+    expect(createError(httpErrors.Forbidden, 'tenantNotSelected').code).to.equal('40303');
+    expect(createError(httpErrors.Forbidden, 'tenantUnavailable').code).to.equal('40303');
+    expect(createError(httpErrors.BadRequest, 'interactionMismatch').code).to.equal('40001');
+    expect(createError(httpErrors.Unauthorized, 'tokenRevoked').code).to.equal(undefined);
   });
 
   describe('registered @kne/fastify-intl', () => {

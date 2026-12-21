@@ -1,8 +1,16 @@
 const httpErrors = require('http-errors');
 const { normalizeClaims, normalizeLegacy } = require('./normalize-user');
 const { createError } = require('../utils/intl');
+const { AUTH_ACTION_CODES, TENANT_SELECT_MESSAGE_IDS } = require('../utils/error-codes');
 
 const { Unauthorized, Forbidden } = httpErrors;
+
+const markTenantSelect = error => {
+  if (error && TENANT_SELECT_MESSAGE_IDS.includes(error.messageId)) {
+    error.code = String(AUTH_ACTION_CODES.tenantSelectRequired);
+  }
+  return error;
+};
 
 const parseAuthorization = value => {
   const index = value.indexOf(' ');
@@ -260,7 +268,15 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
       return;
     }
     if (source === 'remote') {
-      request[contextName] = await serviceClient.getTenantUser({ userId: request.user.userId, tenantId: request.user.tenantId });
+      try {
+        request[contextName] = await serviceClient.getTenantUser({ userId: request.user.userId, tenantId: request.user.tenantId });
+      } catch (e) {
+        // 主项目查不到该成员（404）或租户不可用（403 + 40303）：令牌里的租户已不能用，重新选租户
+        if (e.upstreamStatus === 404 || (e.upstreamStatus === 403 && Number(e.upstreamCode) === AUTH_ACTION_CODES.tenantSelectRequired)) {
+          throw createError(Forbidden, 'tenantUnavailable');
+        }
+        throw e;
+      }
       return;
     }
     request[contextName] = buildTenantUserFromClaims(request.user);
@@ -321,7 +337,9 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
   if (tenantUserServices?.getTenantUserInfo && !tenantUserServices.getTenantUserInfo.kneTenantMfa) {
     const originalGet = tenantUserServices.getTenantUserInfo.bind(tenantUserServices);
     const guardedGet = async input => {
-      const info = await originalGet(input);
+      const info = await originalGet(input).catch(e => {
+        throw markTenantSelect(e);
+      });
       if (input && Object.prototype.hasOwnProperty.call(input, 'sessionUid') && info?.tenantId) {
         await requireTenantMfaFresh({
           accountId: input.id || input.userId,

@@ -74,6 +74,7 @@ module.exports = ({ options, fetch = globalThis.fetch }) => {
     if (!response.ok) {
       const error = createError(null, 'idpServiceCallFailed', { path, status: String(response.status), reason: data?.message || '' });
       error.upstreamStatus = response.status;
+      error.upstreamCode = data?.code;
       throw error;
     }
     return data && Object.prototype.hasOwnProperty.call(data, 'data') && Object.prototype.hasOwnProperty.call(data, 'code') ? data.data : data;

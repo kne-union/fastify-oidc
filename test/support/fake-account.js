@@ -88,7 +88,7 @@ module.exports = fp(
         tokenUser,
         admin: async request => {
           if (!(await fastify.account.services.admin.checkIsSuperAdmin(request.userInfo))) {
-            throw new httpErrors.Unauthorized('需要超级管理员权限');
+            throw new httpErrors.Forbidden('需要超级管理员权限');
           }
         }
       },

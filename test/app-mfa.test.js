@@ -224,6 +224,7 @@ describe('@kne/fastify-oidc 应用级 MFA', function () {
       const blocked = await getJson(`${ctx.app.origin}/api/admin-only`, admin.tokens.access_token);
       expect(blocked.status).to.equal(403);
       expect(blocked.body.messageId).to.equal('appMfaRequired');
+      expect(blocked.body.code).to.equal('40301');
       const accountAdmin = await getJson(`${ctx.app.origin}/api/account-admin`, admin.tokens.access_token);
       expect(accountAdmin.status).to.equal(403);
       expect(accountAdmin.body.message).to.equal('需要先完成应用级安全验证');

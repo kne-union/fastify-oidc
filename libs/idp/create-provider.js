@@ -59,11 +59,11 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     };
   };
 
-  // 资源端因租户 MFA 拒绝、但令牌里没有租户时，前端带 acr_values=tenant_mfa 回来：超管也要选租户并完成验证
+  // 资源端因令牌没有租户拒绝时，前端带 acr_values 回来：tenant_mfa（租户 MFA 拒绝）、tenant_select（未选租户）。超管也要选租户并完成验证
   const tenantMfaStepUp = oidc =>
     String(oidc.params?.acr_values || '')
       .split(/\s+/)
-      .includes('tenant_mfa');
+      .some(value => value === 'tenant_mfa' || value === 'tenant_select');
 
   const tenantCheck = new interactionPolicy.Check('tenant_required', '需要选择租户', async ctx => {
     const { oidc } = ctx;

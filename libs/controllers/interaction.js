@@ -21,6 +21,7 @@ module.exports = fp(async (fastify, options) => {
       const statusCode = error.statusCode || 500;
       return reply.status(statusCode).send({
         statusCode,
+        ...(error.code ? { code: error.code } : {}),
         message: error.message,
         messageId: error.messageId,
         ...(error.messageValues ? { messageValues: error.messageValues } : {})

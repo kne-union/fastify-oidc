@@ -154,6 +154,7 @@ describe('@kne/fastify-oidc 安全与管理', function () {
         const body = await response.json();
         expect(body.message).to.equal('登录会话已失效，请从应用重新发起登录');
         expect(body.messageId).to.equal('interactionExpired');
+        expect(body.code).to.equal('40001');
       });
     });
 
@@ -380,9 +381,9 @@ describe('@kne/fastify-oidc 安全与管理', function () {
   describe('权限边界', () => {
     it('should reject non-admin users on admin api', async () => {
       const legacy = await getJson(`${app.origin}/api/oidc/admin/client/list`, null, { 'x-user-token': 'legacy:1002' });
-      expect(legacy.status).to.equal(401);
+      expect(legacy.status).to.equal(403);
       const { tokens } = await loginAs({ credentials: LISI });
-      expect((await getJson(`${app.origin}/api/oidc/admin/client/list`, tokens.access_token)).status).to.equal(401);
+      expect((await getJson(`${app.origin}/api/oidc/admin/client/list`, tokens.access_token)).status).to.equal(403);
       expect((await getJson(`${app.origin}/api/oidc/admin/client/list`)).status).to.equal(401);
     });
   });

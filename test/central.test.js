@@ -139,7 +139,7 @@ describe('@kne/fastify-oidc central 模式', function () {
     expect(mirror.isSuperAdmin).to.equal(true);
     expect((await getJson(`${childOrigin}/api/admin-only`, childTokens.access_token)).status).to.equal(200);
     await idp.fastify.account.models.user.update({ isSuperAdmin: false }, { where: { id: '2001' } });
-    expect((await getJson(`${childOrigin}/api/admin-only`, childTokens.access_token)).status).to.equal(401);
+    expect((await getJson(`${childOrigin}/api/admin-only`, childTokens.access_token)).status).to.equal(403);
     await idp.fastify.account.models.user.update({ isSuperAdmin: true }, { where: { id: '2001' } });
     expect((await getJson(`${childOrigin}/api/admin-only`, childTokens.access_token)).status).to.equal(200);
 
@@ -155,6 +155,34 @@ describe('@kne/fastify-oidc central 模式', function () {
     const info = await child.fastify.oidc.serviceClient.getTenantUser({ userId: '2001', tenantId: 'tenant-x' });
     expect(info.id).to.equal('tu-x');
     expect(info.permissions).to.deep.equal(['order:read']);
+  });
+
+  it('should ask to reselect tenant when member is closed on idp', async () => {
+    const childTokens = await login({
+      as: idpAs,
+      browser,
+      clientId: 'child-spa',
+      redirectUri: `${childOrigin}/oidc-callback`,
+      resource: `${childOrigin}/api`,
+      onInteraction: () => {
+        throw new Error('SSO 不应再次出现交互');
+      }
+    });
+    // 子项目改为向主项目实时查询租户成员
+    child.fastify.oidc.options.tenantSource = 'remote';
+    try {
+      const ok = await getJson(`${childOrigin}/api/tenant-me`, childTokens.access_token);
+      expect(ok.status).to.equal(200);
+      expect(ok.body.id).to.equal('tu-x');
+
+      MEMBERSHIPS[2001][0].status = 'closed';
+      const denied = await getJson(`${childOrigin}/api/tenant-me`, childTokens.access_token);
+      expect(denied.status).to.equal(403);
+      expect(denied.body.code).to.equal('40303');
+    } finally {
+      delete MEMBERSHIPS[2001][0].status;
+      delete child.fastify.oidc.options.tenantSource;
+    }
   });
 
   it('should only allow client tokens on service routes', async () => {

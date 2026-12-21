@@ -120,6 +120,7 @@ describe('@kne/fastify-oidc MFA 三路闸门', function () {
       expect(denied.status).to.equal(403);
       const body = await denied.json();
       expect(body.messageId || body.msg).to.match(/mfaRequired|租户级安全验证/);
+      expect(body.code).to.equal('40302');
     });
   });
 
@@ -194,6 +195,7 @@ describe('@kne/fastify-oidc MFA 三路闸门', function () {
       expect(denied.status).to.equal(403);
       const body = await denied.json();
       expect(body.messageId || body.msg || body.message).to.match(/mfaRequired|租户级安全验证/);
+      expect(body.code).to.equal('40302');
 
       const stepUp = await run(browser, { acr_values: 'tenant_mfa' });
       expect(stepUp.steps).to.include('tenant');
@@ -206,6 +208,76 @@ describe('@kne/fastify-oidc MFA 三路闸门', function () {
 
       const other = await run(createBrowser(), { tenant_id: 'tenant-mfa' });
       expect(other.steps).to.include('mfa');
+    });
+
+    it('令牌无租户时 tenantUser 返回 40303；带 acr_values=tenant_select 选租户并验证后放行', async () => {
+      const browser = createBrowser();
+      const first = await run(browser);
+      expect(decodeJwt(first.tokens.access_token)[`${app.origin}/tenant_id`]).to.equal(undefined);
+      const denied = await browser.request(`${app.origin}/api/tenant-me`, {
+        headers: { Authorization: `Bearer ${first.tokens.access_token}` }
+      });
+      expect(denied.status).to.equal(403);
+      const body = await denied.json();
+      expect(body.messageId).to.equal('tenantNotSelected');
+      expect(body.code).to.equal('40303');
+
+      const selected = await run(browser, { acr_values: 'tenant_select' });
+      expect(selected.steps).to.include('tenant');
+      expect(selected.steps).to.include('mfa');
+      expect(decodeJwt(selected.tokens.access_token)[`${app.origin}/tenant_id`]).to.equal('tenant-mfa');
+      const ok = await browser.request(`${app.origin}/api/tenant-me`, {
+        headers: { Authorization: `Bearer ${selected.tokens.access_token}` }
+      });
+      expect(ok.status).to.equal(200);
+    });
+  });
+
+  describe('令牌里的租户已不可用', () => {
+    let app, as;
+    const memberships = { 9002: [{ id: 'tu-p', tenantId: 'tenant-plain', name: '普通租户' }] };
+
+    before(async () => {
+      app = await createApp({ users: USERS, tenant: { options: { memberships } } });
+      as = await discover(`${app.origin}/oidc`);
+    });
+
+    after(async () => {
+      await app.fastify.close();
+    });
+
+    it('成员被停用后 tenantUser 与宿主租户钩子都返回 403 + 40303', async () => {
+      const browser = createBrowser();
+      const tokens = await login({
+        as,
+        browser,
+        clientId: 'oidc-spa',
+        redirectUri: `${app.origin}/oidc-callback`,
+        resource: `${app.origin}/api`,
+        extra: { tenant_id: 'tenant-plain' },
+        onInteraction: async uid => {
+          const base = `${app.origin}/api/oidc/interaction/${uid}`;
+          const details = await (await browser.request(`${base}/details`)).json();
+          if (details.prompt.name === 'login') {
+            return (await browser.json(`${base}/login`, { email: 'member@test.com', password: 'pwd-2' })).redirectTo;
+          }
+          if (details.prompt.name === 'consent') {
+            return (await browser.json(`${base}/confirm`)).redirectTo;
+          }
+          throw new Error(`unexpected prompt ${details.prompt.name}`);
+        }
+      });
+      const headers = { Authorization: `Bearer ${tokens.access_token}` };
+      expect((await browser.request(`${app.origin}/api/tenant-me`, { headers })).status).to.equal(200);
+
+      memberships[9002][0].status = 'closed';
+      for (const path of ['/api/tenant-me', '/api/host-tenant-me']) {
+        const denied = await browser.request(`${app.origin}${path}`, { headers });
+        expect(denied.status, path).to.equal(403);
+        const body = await denied.json();
+        expect(body.code, path).to.equal('40303');
+        expect(body.messageId || body.msg || body.message, path).to.match(/tenantUserUnavailable|租户用户不可用/);
+      }
     });
   });
 
@@ -270,6 +342,7 @@ describe('@kne/fastify-oidc MFA 三路闸门', function () {
       expect(denied.status).to.equal(403);
       const body = await denied.json();
       expect(body.messageId || body.msg).to.match(/appMfaRequired|应用级安全验证/);
+      expect(body.code).to.equal('40301');
     });
   });
 });

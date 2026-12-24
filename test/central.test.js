@@ -89,6 +89,7 @@ describe('@kne/fastify-oidc central 模式', function () {
       issuer: `${idpOrigin}/oidc`,
       clientId: 'child-spa',
       audience: `${childOrigin}/api`,
+      thirdLogin: false,
       appMfaAudience: 'off',
       platforms: []
     });

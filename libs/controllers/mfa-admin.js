@@ -2,6 +2,7 @@ const fp = require('fastify-plugin');
 const httpErrors = require('http-errors');
 const { createError } = require('../utils/intl');
 const { empty, success } = require('../schema/response');
+const { createMemberSubject } = require('../utils/member-subject');
 
 /**
  * 租户管理员重置成员：清租户级凭证与通过态，应用级凭证不受影响
@@ -17,7 +18,7 @@ module.exports = fp(async (fastify, options) => {
   fastify.post(
     `${options.prefix}/tenant/mfa/reset`,
     {
-      onRequest: [authenticate.user, authenticate.tenantUser],
+      onRequest: [authenticate.member, authenticate.tenantUser],
       schema: {
         'x-mcp-deny': true,
         tags: ['OIDC-租户MFA'],
@@ -25,8 +26,11 @@ module.exports = fp(async (fastify, options) => {
         description: '清除该账号租户级的验证器 / 本机凭证 / 恢复码以及租户级 MFA 通过记录，下次须重新绑定；仅当前租户已开启 MFA 时可用。不影响应用级凭证',
         body: {
           type: 'object',
-          required: ['userId'],
-          properties: { userId: { type: 'string', description: '账号用户 ID（tenant user 的 userId）' } }
+          anyOf: [{ required: ['userId'] }, { required: ['tenantUserId'] }],
+          properties: {
+            userId: { type: 'string', description: '账号用户 ID（tenant user 的 userId）' },
+            tenantUserId: { type: 'string', description: '租户用户 ID，重置该成员第三方登录的验证；成员没有平台账号时只传它' }
+          }
         },
         response: empty('已重置')
       }
@@ -44,7 +48,11 @@ module.exports = fp(async (fastify, options) => {
           throw createError(httpErrors.BadRequest, 'mfaNotEnabled');
         }
       }
-      await services.mfa.resetAccount({ accountId: request.body.userId });
+      const { userId, tenantUserId } = request.body;
+      await services.mfa.resetAccount({ accountId: userId });
+      if (tenantUserId) {
+        await services.mfa.resetAccount({ accountId: createMemberSubject({ tenantId, tenantUserId }) });
+      }
       return {};
     })
   );
@@ -52,7 +60,7 @@ module.exports = fp(async (fastify, options) => {
   fastify.get(
     `${options.prefix}/tenant/mfa/config`,
     {
-      onRequest: [authenticate.user, authenticate.tenantUser],
+      onRequest: [authenticate.member, authenticate.tenantUser],
       schema: {
         'x-mcp-deny': true,
         tags: ['OIDC-租户MFA'],

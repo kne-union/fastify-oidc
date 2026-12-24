@@ -1,3 +1,5 @@
+const { isMemberSubject } = require('../utils/member-subject');
+
 const toArray = value => (Array.isArray(value) ? value.map(String) : []);
 
 /**
@@ -6,8 +8,11 @@ const toArray = value => (Array.isArray(value) ? value.map(String) : []);
  */
 const normalizeClaims = (payload, claims) => {
   const isClient = !!payload[claims.clientToken];
+  const isMember = !isClient && isMemberSubject(payload.sub);
   return {
-    userId: isClient ? null : String(payload.sub),
+    // 第三方登录的租户用户没有平台账号，userId 为 null；subject 为会话主体，用于 MFA 判定
+    userId: isClient || isMember ? null : String(payload.sub),
+    subject: isClient ? null : String(payload.sub),
     tenantId: payload[claims.tenantId] ? String(payload[claims.tenantId]) : null,
     tenantUserId: payload[claims.tenantUserId] ? String(payload[claims.tenantUserId]) : null,
     roles: toArray(payload[claims.roles]),
@@ -18,6 +23,7 @@ const normalizeClaims = (payload, claims) => {
     sessionUid: payload[claims.sessionUid] ? String(payload[claims.sessionUid]) : null,
     actor: payload.act?.sub || null,
     isClient,
+    isMember,
     legacy: false,
     expiresAt: payload.exp || null,
     payload
@@ -26,6 +32,7 @@ const normalizeClaims = (payload, claims) => {
 
 const normalizeLegacy = request => ({
   userId: request.userInfo?.id ? String(request.userInfo.id) : null,
+  subject: request.userInfo?.id ? String(request.userInfo.id) : null,
   tenantId: request.authenticatePayload?.tenantId ? String(request.authenticatePayload.tenantId) : null,
   tenantUserId: null,
   roles: [],
@@ -36,6 +43,7 @@ const normalizeLegacy = request => ({
   sessionUid: null,
   actor: null,
   isClient: false,
+  isMember: false,
   legacy: true,
   expiresAt: null,
   payload: request.authenticatePayload || null

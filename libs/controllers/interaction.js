@@ -91,6 +91,7 @@ module.exports = fp(async (fastify, options) => {
               scope: str('申请的 scope'),
               resource: any('申请的资源服务'),
               tenantId: str('指定的租户 ID'),
+              loginProvider: str('第三方登录渠道：wecom 企业微信，dingtalk 钉钉，beisen 北森；账号密码登录时没有'),
               loginHint: str('登录提示'),
               uiLocales: str('界面语言')
             }),
@@ -177,6 +178,47 @@ module.exports = fp(async (fastify, options) => {
       const { remember, ...credentials } = request.body;
       return services.interaction.login({ request, reply, uid: request.params.uid, credentials, remember });
     })
+  );
+
+  fastify.post(
+    `${base}/third-login/start`,
+    {
+      schema: {
+        'x-mcp-deny': true,
+        tags,
+        summary: '获取第三方登录跳转地址',
+        description: `仅 login 步骤且授权请求带 login_provider、tenant_id 时可调用，${HINT}。第三方授权完成后回到登录交互页`,
+        params,
+        body: { type: 'object', properties: { bindToken: { type: 'string', description: '第三方账号绑定 token，通过绑定链接进入时传入' } } },
+        response: success('第三方登录跳转信息', {
+          type: 'object',
+          properties: {
+            platform: str('第三方登录渠道'),
+            tenantId: str('租户 ID'),
+            redirectUrl: str('第三方登录跳转地址'),
+            companyName: any('公司名称'),
+            logo: any('公司 Logo 文件 ID')
+          }
+        })
+      }
+    },
+    wrap(async (request, reply) => services.interaction.thirdLoginStart({ request, reply, uid: request.params.uid, bindToken: request.body?.bindToken }))
+  );
+
+  fastify.post(
+    `${base}/third-login/complete`,
+    {
+      schema: {
+        'x-mcp-deny': true,
+        tags,
+        summary: '核实第三方身份并完成登录',
+        description: `仅 login 步骤且授权请求带 login_provider、tenant_id 时可调用，${HINT}。以租户用户身份建立会话，不关联平台账号；渠道与租户以授权请求为准`,
+        params,
+        body: { type: 'object', additionalProperties: true, description: '第三方回调参数（如 code、state）与 bindToken，原样交给宿主核实' },
+        response: redirect('登录成功')
+      }
+    },
+    wrap(async (request, reply) => services.interaction.thirdLoginComplete({ request, reply, uid: request.params.uid, payload: request.body || {} }))
   );
 
   fastify.post(

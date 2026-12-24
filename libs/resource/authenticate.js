@@ -1,6 +1,7 @@
 const httpErrors = require('http-errors');
 const { normalizeClaims, normalizeLegacy } = require('./normalize-user');
 const { createError } = require('../utils/intl');
+const { parseMemberSubject } = require('../utils/member-subject');
 const { AUTH_ACTION_CODES, TENANT_SELECT_MESSAGE_IDS } = require('../utils/error-codes');
 
 const { Unauthorized, Forbidden } = httpErrors;
@@ -152,7 +153,39 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     }
   };
 
-  const user = async request => {
+  // 租户用户身份只在签发它的租户内有效：直接填好 tenantUserInfo（含租户 MFA 检查），不填平台账号 id
+  const authenticateMember = async (request, normalized) => {
+    const member = parseMemberSubject(normalized.subject);
+    if (!options.thirdLogin.enabled || !member) {
+      throw createError(Unauthorized, 'authenticationFailed');
+    }
+    if (normalized.tenantId !== member.tenantId || normalized.tenantUserId !== member.tenantUserId) {
+      throw createError(Forbidden, 'tenantUserInactive');
+    }
+    const info = await tenant()
+      .services.user.getThirdLoginTenantUserInfo({ id: member.tenantUserId })
+      .catch(e => {
+        if (TENANT_SELECT_MESSAGE_IDS.includes(e.messageId)) {
+          throw createError(Forbidden, 'tenantUserInactive');
+        }
+        throw e;
+      });
+    if (String(info.tenantId) !== member.tenantId) {
+      throw createError(Forbidden, 'tenantUserInactive');
+    }
+    const { subject: accountId, sessionUid } = normalized;
+    if (options.appMfa?.audience === 'all') {
+      await requireAppMfaFresh({ accountId, sessionUid });
+    }
+    await requireTenantMfaFresh({ accountId, tenantId: member.tenantId, sessionUid });
+    request.user = normalized;
+    request.authenticatePayload = { tenantId: member.tenantId };
+    request.userInfo = { nickname: info.name, avatar: info.avatar, email: info.email, phone: info.phone };
+    request[options.tenantUserContextName] = info;
+    request.appName = request.headers['x-app-name'];
+  };
+
+  const authenticateUser = async (request, { allowMember = false } = {}) => {
     const payload = await verifyRequest(request);
     if (!payload) {
       if (options.legacyToken && account()) {
@@ -167,6 +200,14 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     const normalized = normalizeClaims(payload, platformContext ? platformContext.claims : runtime.claims);
     if (normalized.isClient) {
       throw createError(Unauthorized, 'userTokenRequired');
+    }
+    if (normalized.isMember) {
+      // 默认拒绝，只有显式使用 authenticate.member 的租户接口接受。返回 403，前端不会因此重新登录
+      if (!allowMember || !runtime.idpEnabled || platformContext) {
+        throw createError(Forbidden, 'accountLoginRequired');
+      }
+      await authenticateMember(request, normalized);
+      return;
     }
     if (independent) {
       await resolveIndependentTenant(normalized);
@@ -190,6 +231,9 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
       });
     }
   };
+
+  const user = request => authenticateUser(request);
+  const member = request => authenticateUser(request, { allowMember: true });
 
   const getIndependentTenantUser = async currentUser => {
     const { services } = tenant();
@@ -396,6 +440,7 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
   const { wrap } = translator;
   return {
     user: wrap(user),
+    member: wrap(member),
     tenantUser: wrap(tenantUser),
     admin: wrap(admin),
     scope: (...args) => wrap(scope(...args)),

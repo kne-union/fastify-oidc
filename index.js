@@ -17,6 +17,7 @@ const { createPlatformsRegistry } = require('./libs/utils/platforms');
 const createPlatformContexts = require('./libs/resource/platform-context');
 const { createPlatformAssertionSigner, createPlatformAssertionVerifier, createMemoryJtiStore } = require('./libs/utils/platform-assertion');
 const { locale, createTranslator } = require('./libs/utils/intl');
+const { createMemberSubject } = require('./libs/utils/member-subject');
 
 const DAY = 24 * 60 * 60;
 const INSECURE_SECRET = 'fastify-oidc-insecure-key-secret';
@@ -117,6 +118,8 @@ module.exports = fp(
       image: appMfaInput.image || env.OIDC_APP_MFA_IMAGE || '',
       emailType: Number.isInteger(appMfaInput.emailType) ? appMfaInput.emailType : 7
     };
+    // 第三方登录（企业微信 / 钉钉 / 北森）以租户用户身份建立 OIDC 会话，默认关闭
+    options.thirdLogin = Object.assign({ enabled: env.OIDC_THIRD_LOGIN === 'true' }, options.thirdLogin);
     options.serviceClient = Object.assign({ clientId: env.OIDC_SERVICE_CLIENT_ID, clientSecret: env.OIDC_SERVICE_CLIENT_SECRET }, options.serviceClient);
     // 代码里的 app 作默认值（如 tenantMode），部署时宿主注入的环境变量优先；最终没有 code 视为未作为子应用部署
     const envApp = pickBy({ code: env.OIDC_APP_CODE, name: env.OIDC_APP_NAME, tenantMode: env.OIDC_APP_TENANT_MODE, tenantSyncUri: env.OIDC_APP_TENANT_SYNC_URI });
@@ -224,13 +227,14 @@ module.exports = fp(
         ['whenReady', () => readyPromise],
         [
           'onPermissionChange',
-          async ({ userIds = [], logout = false } = {}) => {
+          async ({ tenantId, userIds = [], tenantUserIds = [], logout = false } = {}) => {
             if (!idp) {
               return;
             }
             await readyPromise;
-            for (const userId of userIds) {
-              await fastify[options.name].services.grant.revokeByAccount(userId, { logout });
+            const memberSubjects = options.thirdLogin.enabled && tenantId ? tenantUserIds.map(tenantUserId => createMemberSubject({ tenantId, tenantUserId })) : [];
+            for (const subject of [...userIds, ...memberSubjects]) {
+              await fastify[options.name].services.grant.revokeByAccount(subject, { logout });
             }
           }
         ],

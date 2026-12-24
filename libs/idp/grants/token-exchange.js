@@ -1,4 +1,5 @@
 const { jwtVerify } = require('jose');
+const { isMemberSubject } = require('../../utils/member-subject');
 
 const GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:token-exchange';
 const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
@@ -35,7 +36,8 @@ const createTokenExchangeHandler = ({ errors, t, options, identity, getResourceS
     } catch (e) {
       throw new errors.InvalidGrant(await t(ctx, 'subjectTokenInvalid'));
     }
-    if (subject[claims.clientToken] || !subject.sub) {
+    // 第三方登录的租户用户身份只在本应用内有效，不能换取其他资源的令牌
+    if (subject[claims.clientToken] || !subject.sub || isMemberSubject(subject.sub)) {
       throw new errors.InvalidGrant(await t(ctx, 'subjectTokenNotUser'));
     }
     if (await isRevoked(subject)) {

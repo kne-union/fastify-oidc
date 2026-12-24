@@ -1,6 +1,7 @@
 const fp = require('fastify-plugin');
 const httpErrors = require('http-errors');
 const { createError } = require('../utils/intl');
+const { createMemberSubject } = require('../utils/member-subject');
 const { str, num, bool, any, list, obj, success, empty, pageResult, client, resourceServer, app, key } = require('../schema/response');
 
 const idSchema = { type: 'object', required: ['id'], properties: { id: { type: 'string', description: '记录 ID' } } };
@@ -414,22 +415,24 @@ module.exports = fp(async (fastify, options) => {
         description: '清除该账号租户级的验证器 / 本机凭证 / 恢复码以及租户级 MFA 通过记录，下次须重新绑定；目标租户须已开启 MFA。不影响应用级凭证',
         body: {
           type: 'object',
-          required: ['tenantId', 'userId'],
+          required: ['tenantId'],
+          anyOf: [{ required: ['userId'] }, { required: ['tenantUserId'] }],
           properties: {
             tenantId: { type: 'string', description: '租户 ID' },
-            userId: { type: 'string', description: '账号用户 ID（tenant user 的 userId）' }
+            userId: { type: 'string', description: '账号用户 ID（tenant user 的 userId）' },
+            tenantUserId: { type: 'string', description: '租户用户 ID，重置该成员第三方登录的验证；成员没有平台账号时只传它' }
           }
         },
         response: empty('已重置')
       }
     },
     wrap(async request => {
-      const { tenantId, userId } = request.body;
+      const { tenantId, userId, tenantUserId } = request.body;
       const identity = fastify[options.name].idp?.identity;
       if (!identity || typeof identity.isTenantMember !== 'function') {
         throw createError(httpErrors.BadRequest, 'tenantNotAvailable');
       }
-      if (!(await identity.isTenantMember(userId, tenantId))) {
+      if (userId && !(await identity.isTenantMember(userId, tenantId))) {
         throw createError(httpErrors.BadRequest, 'tenantNotAvailable');
       }
       const getMfa = options.getTenant?.()?.services?.setting?.getMfa;
@@ -440,6 +443,9 @@ module.exports = fp(async (fastify, options) => {
         }
       }
       await services.mfa.resetAccount({ accountId: userId });
+      if (tenantUserId) {
+        await services.mfa.resetAccount({ accountId: createMemberSubject({ tenantId, tenantUserId }) });
+      }
       return {};
     })
   );

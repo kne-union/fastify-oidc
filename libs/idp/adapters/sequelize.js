@@ -80,8 +80,9 @@ module.exports = ({ models, Op, endedStore, sessionTTL = 0 }) => {
       await models.payload.destroy({ where: { modelName: this.name, payloadId: id } });
     }
 
+    // 保留进行中的登录交互：切换账号时先结束旧会话并撤销其授权，再回到该交互继续登录
     async revokeByGrantId(grantId) {
-      await models.payload.destroy({ where: { grantId } });
+      await models.payload.destroy({ where: { grantId, modelName: { [Op.ne]: 'Interaction' } } });
     }
 
     async findByAccountId(accountId) {

@@ -29,17 +29,13 @@ module.exports = fp(async (fastify, { memberships = {}, pendingMembers = {}, ten
   const sources = new Map();
   const listeners = new Set();
 
-  const linkedMembersOf = tenantId =>
-    Object.entries(memberships).flatMap(([userId, items]) => items.filter(item => item.tenantId === String(tenantId)).map(item => Object.assign({ userId }, item)));
+  const linkedMembersOf = tenantId => Object.entries(memberships).flatMap(([userId, items]) => items.filter(item => item.tenantId === String(tenantId)).map(item => Object.assign({ userId }, item)));
   const unboundMembersOf = tenantId => (pendingMembers[String(tenantId)] || []).map(item => Object.assign({ userId: null, tenantId: String(tenantId) }, item));
   const membersOf = tenantId => [...linkedMembersOf(tenantId), ...unboundMembersOf(tenantId)];
   const tenantName = tenantId => membersOf(tenantId)[0]?.name || tenantId;
   const roleIdOf = (tenantId, code) => (roles[tenantId] || []).find(role => role.code === code)?.id || null;
   const deletedTenants = new Set();
-  const tenantIds = () =>
-    [...new Set([...Object.keys(tenantPermissions), ...Object.keys(pendingMembers), ...Object.values(memberships).flatMap(items => items.map(item => String(item.tenantId)))])].filter(
-      id => !deletedTenants.has(id)
-    );
+  const tenantIds = () => [...new Set([...Object.keys(tenantPermissions), ...Object.keys(pendingMembers), ...Object.values(memberships).flatMap(items => items.map(item => String(item.tenantId)))])].filter(id => !deletedTenants.has(id));
 
   const ns = {
     memberships,
@@ -108,6 +104,38 @@ module.exports = fp(async (fastify, { memberships = {}, pendingMembers = {}, ten
         }
       },
       user: {
+        // 第三方登录：code 即成员的第三方 userid（thirdId），已停用成员匹配不到
+        getThirdLoginUrl: async ({ tenantId, platform, redirect }) => ({
+          companyName: `${tenantName(tenantId)} 公司`,
+          configProps: { secret: 'channel-secret' },
+          redirectUrl: `https://hub.test/${platform}?redirect=${encodeURIComponent(redirect)}`
+        }),
+        resolveThirdLoginIdentity: async ({ tenantId, platform, code }) => {
+          const user = membersOf(tenantId).find(item => item.thirdId === code && (item.status || 'open') === 'open');
+          if (!user) {
+            throw new Forbidden('未找到用户');
+          }
+          return { user, thirdLoginResult: { platform } };
+        },
+        getThirdLoginTenantUserInfo: async ({ id }) => {
+          const item = tenantIds()
+            .flatMap(membersOf)
+            .find(member => member.id === id);
+          if (!item || (item.status || 'open') !== 'open') {
+            throw Object.assign(new Forbidden('租户用户不可用'), { messageScope: '@kne/fastify-tenant', messageId: 'tenantUserUnavailable' });
+          }
+          return {
+            id: item.id,
+            tenantId: item.tenantId,
+            userId: item.userId,
+            name: item.memberName,
+            phone: item.phone,
+            status: 'open',
+            roleDetails: (item.roles || []).map(code => ({ code })),
+            permissions: item.permissions || [],
+            tenant: { id: item.tenantId, name: tenantName(item.tenantId), status: 'open' }
+          };
+        },
         tenantList: async ({ id }) => {
           const list = listOf(id)
             .filter(item => !deletedTenants.has(String(item.tenantId)))

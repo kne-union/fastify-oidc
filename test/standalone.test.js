@@ -99,7 +99,7 @@ describe('@kne/fastify-oidc standalone 模式', function () {
     it('should expose public login config without auth', async () => {
       const res = await fetch(`${app.origin}/api/oidc/config`);
       expect(res.status).to.equal(200);
-      expect(await res.json()).to.deep.equal({ mode: 'standalone', isMain: false, issuer, clientId, audience, appMfaAudience: 'off', platforms: [] });
+      expect(await res.json()).to.deep.equal({ mode: 'standalone', isMain: false, issuer, clientId, audience, thirdLogin: false, appMfaAudience: 'off', platforms: [] });
     });
   });
 

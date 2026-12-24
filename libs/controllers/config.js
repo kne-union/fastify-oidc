@@ -25,6 +25,7 @@ module.exports = fp(async (fastify, options) => {
             issuer: str('默认 OIDC issuer 地址（单平台或兼容字段）'),
             clientId: str('默认前端 client_id'),
             audience: str('默认 resource（API 资源标识）'),
+            thirdLogin: bool('第三方登录（企业微信 / 钉钉 / 北森）是否走 OIDC 会话'),
             appMfaAudience: str('应用级 MFA 范围：off 关闭，admin 超管接口，all 用户与超管接口'),
             platforms: {
               type: 'array',
@@ -61,6 +62,7 @@ module.exports = fp(async (fastify, options) => {
         issuer,
         clientId,
         audience,
+        thirdLogin: runtime.idpEnabled && !!options.thirdLogin.enabled,
         appMfaAudience: options.appMfa?.audience || 'off',
         platforms
       };

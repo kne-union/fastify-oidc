@@ -2,6 +2,7 @@ const fp = require('fastify-plugin');
 const httpErrors = require('http-errors');
 const { fillGrantFromDetails } = require('../idp/grant-helpers');
 const { createError } = require('../utils/intl');
+const { createMemberSubject } = require('../utils/member-subject');
 
 const { BadRequest } = httpErrors;
 
@@ -47,6 +48,7 @@ module.exports = fp(async (fastify, options) => {
         scope: params.scope,
         resource: params.resource,
         tenantId: params.tenant_id,
+        loginProvider: options.thirdLogin.enabled ? params.login_provider : undefined,
         loginHint: params.login_hint,
         uiLocales: params.ui_locales
       },
@@ -124,6 +126,37 @@ module.exports = fp(async (fastify, options) => {
       result: { login: { accountId: String(user.id), remember: remember !== false, amr: ['pwd'] } },
       merge: false
     });
+  };
+
+  const loadThirdLogin = async ({ request, reply, uid }) => {
+    const { provider, interaction } = await loadInteraction({ request, reply, uid, prompt: 'login' });
+    const { client_id: clientId, login_provider: platform, tenant_id: tenantId, login_target: targetId } = interaction.params;
+    const tenantUser = options.getTenant()?.services.user;
+    if (!options.thirdLogin.enabled || !platform || !tenantId || clientId !== options.runtime.clientId || typeof tenantUser?.resolveThirdLoginIdentity !== 'function') {
+      throw createError(BadRequest, 'thirdLoginUnavailable');
+    }
+    return { provider, interaction, tenantUser, platform, tenantId, targetId };
+  };
+
+  // 第三方授权完成后回到交互页继续。渠道与租户只取自授权请求，不接受前端另传
+  const thirdLoginStart = async ({ request, reply, uid, bindToken }) => {
+    const { interaction, tenantUser, platform, tenantId, targetId } = await loadThirdLogin({ request, reply, uid });
+    const redirect = `${options.interactionPage}?uid=${encodeURIComponent(interaction.uid)}`;
+    const { redirectUrl, companyName, logo } = await tenantUser.getThirdLoginUrl({ tenantId, platform, targetId, redirect, bindToken });
+    return { platform, tenantId, redirectUrl, companyName, logo };
+  };
+
+  const thirdLoginComplete = async ({ request, reply, uid, payload }) => {
+    const { provider, tenantUser, platform, tenantId, targetId } = await loadThirdLogin({ request, reply, uid });
+    const { user } = await tenantUser.resolveThirdLoginIdentity(Object.assign({}, payload, { tenantId, platform, targetId: targetId || payload.targetId }));
+    if (String(user.tenantId) !== String(tenantId)) {
+      throw createError(BadRequest, 'tenantNotAvailable');
+    }
+    const accountId = createMemberSubject({ tenantId, tenantUserId: user.id });
+    if (!(await getIdp().identity.getMember(accountId))) {
+      throw createError(BadRequest, 'tenantNotAvailable');
+    }
+    return finish({ provider, request, reply, result: { login: { accountId, amr: [platform] }, thirdLogin: { platform } }, merge: false });
   };
 
   const selectTenant = async ({ request, reply, uid, tenantId }) => {
@@ -430,6 +463,8 @@ module.exports = fp(async (fastify, options) => {
   services.interaction = {
     details,
     login,
+    thirdLoginStart,
+    thirdLoginComplete,
     selectTenant,
     mfaSend,
     mfaVerify,

@@ -1,6 +1,7 @@
 const { deriveKey } = require('../utils/crypto');
 const { fillGrantFromRequest } = require('./grant-helpers');
 const tokenExchange = require('./grants/token-exchange');
+const { isMemberSubject } = require('../utils/member-subject');
 
 const instantiate = (Adapter, name) => (Adapter.prototype ? new Adapter(name) : Adapter(name));
 
@@ -182,7 +183,23 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
     return needed ? interactionPolicy.Check.REQUEST_PROMPT : interactionPolicy.Check.NO_NEED_TO_PROMPT;
   });
 
+  // 带 login_provider 的授权每次都重新核实第三方身份，不沿用浏览器里已有的会话（可能是另一个人）。
+  // 租户用户会话只能用于本应用自己的 client，不能登录子应用；成员停用或开关关闭后会话失效
+  const thirdLoginCheck = new interactionPolicy.Check('third_login_required', '需要重新登录', 'login_required', async ctx => {
+    const { oidc } = ctx;
+    const provider = options.thirdLogin.enabled && oidc.params.login_provider;
+    if (provider && oidc.result?.thirdLogin?.platform !== provider) {
+      return interactionPolicy.Check.REQUEST_PROMPT;
+    }
+    const accountId = oidc.session.accountId;
+    if (isMemberSubject(accountId) && (oidc.client.clientId !== runtime.clientId || !(await identity.getMember(accountId)))) {
+      return interactionPolicy.Check.REQUEST_PROMPT;
+    }
+    return interactionPolicy.Check.NO_NEED_TO_PROMPT;
+  });
+
   const policy = interactionPolicy.base();
+  policy.get('login').checks.add(thirdLoginCheck);
   policy.add(new interactionPolicy.Prompt({ name: 'tenant', requestable: false }, ctx => ({ tenant_id: ctx.oidc.params.tenant_id }), tenantCheck), 1);
   policy.add(new interactionPolicy.Prompt({ name: 'mfa', requestable: false }, () => ({}), mfaCheck), 2);
   policy.add(new interactionPolicy.Prompt({ name: 'app_mfa', requestable: false }, () => ({}), appMfaCheck), 1);
@@ -203,7 +220,7 @@ module.exports = async ({ fastify, options, identity, translator, jwks, getLocal
       phone: ['phone_number']
     },
     scopes: ['openid', 'offline_access', 'profile', 'email', 'phone'],
-    extraParams: ['tenant_id'],
+    extraParams: ['tenant_id', 'login_provider', 'login_target'],
     extraClientMetadata: {
       properties: ['skip_consent', 'allowed_resources'],
       validator(ctx, key, value) {

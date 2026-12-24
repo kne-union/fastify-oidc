@@ -416,6 +416,7 @@ oidc-provider 9.x 为 ESM 包，本插件通过动态 `import()` 加载，要求
 | cleanupInterval | number | 否 | `3600` | 清理过期数据间隔（秒），`0` 关闭 |
 | interactionPage | string | 否 | `/oidc-interaction` | 前端交互页路径 |
 | callbackPath | string | 否 | `/oidc-callback` | 本项目 SPA 回调路径（用于默认 client） |
+| thirdLogin | object | 否 | `{ enabled: OIDC_THIRD_LOGIN === 'true' }` | 第三方登录（企业微信 / 钉钉 / 北森）以租户用户身份建立 OIDC 会话，见「第三方登录」 |
 | includePermissions | boolean | 否 | `false` | 资源服务未设置时，token 是否携带 permissions |
 | defaultResourceScope | string | 否 | `api` | 资源服务默认 scope |
 | seedSelf | boolean | 否 | `true` | 启动时自动登记本项目 SPA client、本项目 API、服务接口资源 |
@@ -539,6 +540,7 @@ oidc-provider 9.x 为 ESM 包，本插件通过动态 `import()` 加载，要求
 | issuer | IdP issuer；central 为主项目 issuer |
 | clientId | 本项目前端使用的 client_id（`clientId` 配置，默认 `oidc-spa`） |
 | audience | 本项目资源服务标识 |
+| thirdLogin | 第三方登录是否走 OIDC 会话；`false` 时前端沿用 fastify-tenant 的第三方登录 token |
 
 ##### 登录交互（standalone）
 
@@ -575,6 +577,18 @@ oidc-provider 的交互地址，303 跳转到 `${ORIGIN}${interactionPage}?uid={
 | remember | boolean | 否 | `true` | `false` 时 IdP 会话随浏览器关闭失效 |
 
 账号密码错误返回 400；账号状态不是 0 / 1 时返回 `{ status }`（与 fastify-account 登录一致，由前端处理如重置密码）。
+
+###### POST /api/oidc/interaction/{uid}/third-login/start
+
+授权请求带 `login_provider` 与 `tenant_id` 时可用，返回 `{ platform, tenantId, redirectUrl, companyName, logo }`。前端跳转 `redirectUrl`，第三方授权完成后回到 `${interactionPage}?uid={uid}`。
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| bindToken | string | 否 | 第三方账号绑定 token |
+
+###### POST /api/oidc/interaction/{uid}/third-login/complete
+
+提交第三方回调参数（如 `code`）与可选的 `bindToken`，核实通过后返回 `{ redirectTo }`。渠道与租户以授权请求为准，请求体中的 `platform` / `tenantId` 不生效。
 
 ###### POST /api/oidc/interaction/{uid}/tenant
 
@@ -708,6 +722,7 @@ client 模式切换租户需带 `tenant_id` 重新走授权（租户在 token �
 | 方法 | 说明 |
 |------|------|
 | `authenticate.user` | 校验 `Authorization: Bearer / DPoP`（SSE 请求即 `Accept: text/event-stream` 且无该头时，读 query 中的 `Authorization` / `DPoP`，供原生 EventSource 使用），填充 `request.user` 与兼容字段；无 token 且 `legacyToken` 时回退 `x-user-token`；拒绝 client 令牌 |
+| `authenticate.member` | 在 `authenticate.user` 的基础上同时接受第三方登录的租户用户身份，只用于租户接口；租户用户身份会直接填充 `request.tenantUserInfo` 并检查租户 MFA |
 | `authenticate.tenantUser` | 按 `tenantSource` 填充 `request.tenantUserInfo`；legacy 请求委托给 fastify-tenant |
 | `authenticate.admin` | 委托 fastify-account 的超级管理员校验 |
 | `authenticate.scope(...scopes)` | 返回中间件，校验 token scope |
@@ -718,7 +733,9 @@ client 模式切换租户需带 `tenant_id` 重新走授权（租户在 token �
 
 | 属性名 | 类型 | 说明 |
 |--------|------|------|
-| userId | string | 用户 id（`sub`），client 令牌为 `null` |
+| userId | string | 平台账号 id（`sub`），client 令牌与租户用户身份为 `null` |
+| subject | string | 令牌主体（`sub`），client 令牌为 `null` |
+| isMember | boolean | 是否第三方登录的租户用户身份 |
 | tenantId / tenantUserId | string | 当前租户 / 租户用户 id |
 | roles | array | 角色 code |
 | permissions | array | token 携带的权限，未携带为 `null` |
@@ -742,7 +759,7 @@ central 模式下主项目的 `avatar` 是主项目文件库的 id，子项目�
 | 方法 | 说明 |
 |------|------|
 | `fastify.oidc.whenReady()` | 等待 IdP 初始化完成（`sequelize.sync()` 之后） |
-| `fastify.oidc.onPermissionChange({ userIds, logout = false })` | 撤销用户已签发的令牌，供 fastify-tenant `onPermissionChange` 调用 |
+| `fastify.oidc.onPermissionChange({ tenantId, userIds, tenantUserIds, logout = false })` | 撤销平台账号（`userIds`）与租户用户（`tenantId` + `tenantUserIds`）已签发的令牌，供 fastify-tenant `onPermissionChange` 调用 |
 | `fastify.oidc.services.grant.revokeByAccount(userId, { logout })` | 同上，单个用户 |
 | `fastify.oidc.services.grant.listSessions({ userId })` / `revokeSession({ uid })` | 会话管理 |
 | `fastify.oidc.services.key.rotate()` | 轮换签名密钥并热加载 |
@@ -1059,6 +1076,35 @@ standalone 应用自己是 IdP，用户和租户都在本地维护。它与主�
 - 平台登记该应用时用 `register({ tenantMode: 'independent', tenantSyncUri: '{应用}/api/oidc/tenant-sync', ... })`，平台租户变更后会推送通知，应用按平台验签后回拉。
 - 平台用户直接打开应用登录：前端请求 `/api/oidc/config?iss={平台 issuer}`（或 `?platform={平台 origin}`）拿到平台的 issuer / client_id / audience 后发起授权；不带参数时仍用本地 IdP。
 
+##### 第三方登录
+
+`thirdLogin.enabled` 开启后，企业微信 / 钉钉 / 北森登录走标准 OIDC 授权，前端在授权请求中带以下参数：
+
+| 参数 | 说明 |
+|------|------|
+| login_provider | `wecom` / `dingtalk` / `beisen` |
+| tenant_id | 租户 ID，必填 |
+| login_target | 渠道配置目标 ID，同一渠道配置多个时传 |
+
+身份核实由 `@kne/fastify-tenant` 的 `services.user.resolveThirdLoginIdentity` 完成。会话主体是租户用户，不是平台账号：
+
+- `sub` 为 `tenant-user:{tenantId}:{tenantUserId}`，只在该租户内有效；成员绑定了平台账号也不会换成平台账号，不能进入其他租户或获得超管身份
+- `authenticate.user` 返回 403（`40304`），租户接口需显式改用 `authenticate.member`；此时 `request.userInfo` 没有 `id`
+- 只能用于本应用自己的 client，不能登录子应用，不能做 Token Exchange
+- 每次带 `login_provider` 的授权都重新核实身份；同一会话内续期不需要重新登录
+- 租户 MFA 同样生效，凭证与平台账号分开；重置时传 `tenantUserId`
+- 成员停用、角色变化等由 `onPermissionChange` 的 `tenantUserIds` 撤销令牌
+- 关闭开关后已签发的租户用户令牌与会话立即失效
+
+fastify-tenant 接入方式：
+
+```js
+fastify.register(require('@kne/fastify-tenant'), {
+  getUserAuthenticate: () => request => fastify.oidc.authenticate.member(request),
+  onPermissionChange: payload => fastify.oidc.onPermissionChange(payload)
+});
+```
+
 ##### 鉴权错误码
 
 需要前端跳转的错误除 `message` / `messageId` 外还带数字 `code`。fastify 原生错误响应里 `code` 是字符串，经 `@kne/fastify-response-data-format` 输出为整数 `body.code`。HTTP 状态不变。
@@ -1069,13 +1115,14 @@ standalone 应用自己是 IdP，用户和租户都在本地维护。它与主�
 | `40301` | 403 | `appMfaRequired` | 带 `acr_values=app_mfa` 重新授权 |
 | `40302` | 403 | `mfaRequired` | 令牌有租户时带 `tenant_id`，否则带 `acr_values=tenant_mfa` 重新授权 |
 | `40303` | 403 | `tenantNotSelected`；令牌里的租户已不可用：本地 fastify-tenant 的 `tenantUnavailable` / `tenantUserUnavailable` / `defaultTenantNotSet`，`tenantSource: 'remote'` 时主项目查不到该成员为 `tenantUnavailable` | 带 `acr_values=tenant_select` 重新授权；超管多租户时也会进入选租户，选定的租户开启 MFA 时一并验证 |
+| `40304` | 403 | `accountLoginRequired` | 当前是第三方登录的租户用户身份，接口只接受平台账号；只提示，不自动重新登录 |
 
 其它 401（令牌缺失、失效、吊销、DPoP 校验失败）的 `body.code` 为 `401`，前端重新登录；其它 403（scope、权限不足等）的 `body.code` 为 `403`，前端只提示、不跳转。
 
 ```js
 // 前后端共用同一份取值
 const { AUTH_ACTION_CODES } = require('@kne/fastify-oidc');
-// { interactionLost: 40001, appMfaRequired: 40301, tenantMfaRequired: 40302, tenantSelectRequired: 40303 }
+// { interactionLost: 40001, appMfaRequired: 40301, tenantMfaRequired: 40302, tenantSelectRequired: 40303, accountLoginRequired: 40304 }
 ```
 
 > **关键设计**：前端只按 `code` 分发，不比对 `msg`。文案随语言和措辞变化，`messageId` 会被 response-data-format 丢弃，只有 `code` 能稳定到达前端。

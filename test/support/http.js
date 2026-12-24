@@ -73,9 +73,21 @@ const authorize = async ({ browser, url, redirectUri, onInteraction }) => {
       return new URL(next);
     }
     const response = await browser.request(next);
-    const location = response.headers.get('location');
+    let location = response.headers.get('location');
     if (!location) {
-      throw new Error(`授权流程中断：${response.status} ${next} ${await response.text()}`);
+      // 切换账号时 oidc-provider 返回自动提交的表单，先结束旧会话再继续
+      const html = await response.text();
+      const action = html.match(/<form[^>]*action="([^"]+)"/)?.[1];
+      if (!action) {
+        throw new Error(`授权流程中断：${response.status} ${next} ${html}`);
+      }
+      const fields = [...html.matchAll(/<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map(([, name, value]) => [name, value]);
+      const submitted = await browser.request(new URL(action, next).toString(), {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(fields).toString()
+      });
+      location = submitted.headers.get('location');
     }
     const target = new URL(location, next);
     if (target.searchParams.has('uid') && target.pathname.endsWith('/oidc-interaction')) {

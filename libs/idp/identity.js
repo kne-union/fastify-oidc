@@ -1,5 +1,6 @@
 const { appModuleCode, scopePermissions, isAppEnabledIn } = require('../utils/app-permissions');
 const { COMPANY_FIELDS } = require('../utils/tenant-images');
+const { isMemberSubject, parseMemberSubject } = require('../utils/member-subject');
 
 const ACTIVE_USER_STATUS = [0, 1];
 const SNAPSHOT_TENANT_FIELDS = ['themeColor', 'description', 'accountCount', 'supportLanguage', 'defaultLanguage', 'serviceStartTime', 'serviceEndTime'];
@@ -39,7 +40,25 @@ module.exports = ({ fastify, options }) => {
 
   const scopeAppPermissions = (permissions, appCode) => scopePermissions(permissions, moduleCodeOf(appCode));
 
+  // 第三方登录的租户用户；开关关闭、成员停用、租户关闭或租户不匹配时返回 null
+  const getMember = async subject => {
+    const member = parseMemberSubject(subject);
+    if (!member || !options.thirdLogin.enabled || !tenantEnabled()) {
+      return null;
+    }
+    try {
+      const info = plain(await tenant().services.user.getThirdLoginTenantUserInfo({ id: member.tenantUserId }));
+      return info && String(info.tenantId) === member.tenantId ? info : null;
+    } catch (e) {
+      return null;
+    }
+  };
+
   const getUser = async id => {
+    if (isMemberSubject(id)) {
+      const info = await getMember(id);
+      return info && { id, nickname: info.name, avatar: info.avatar, email: info.email, phone: info.phone, gender: info.gender, status: ACTIVE_USER_STATUS[0] };
+    }
     try {
       return await account().services.user.getUser({ id });
     } catch (e) {
@@ -48,6 +67,9 @@ module.exports = ({ fastify, options }) => {
   };
 
   const isSuperAdmin = async id => {
+    if (isMemberSubject(id)) {
+      return false;
+    }
     const check = account().services.admin?.checkIsSuperAdmin;
     const predicate = check?.kneAppMfaOriginal || check;
     if (!predicate) {
@@ -117,7 +139,11 @@ module.exports = ({ fastify, options }) => {
     if (!tenantEnabled() || (appCode && !appOpen)) {
       return { list: [], defaultTenantId: null };
     }
-    const { list, defaultTenantId } = await tenant().services.user.tenantList({ id: accountId });
+    const memberTenantList = async () => {
+      const info = await getMember(accountId);
+      return { list: info ? [info] : [], defaultTenantId: info?.tenantId };
+    };
+    const { list, defaultTenantId } = isMemberSubject(accountId) ? await memberTenantList() : await tenant().services.user.tenantList({ id: accountId });
     let result = list
       .map(plain)
       // 必须有租户实体且未关闭；orphan membership（tenant 缺失）不得出现在可选列表
@@ -172,8 +198,10 @@ module.exports = ({ fastify, options }) => {
     return { enabled: true, methods: mfa.methods?.length ? mfa.methods : ['sms'], maxAge: Number.isFinite(maxAge) && maxAge > 0 ? Math.floor(maxAge) : 86400 };
   };
 
+  const loadTenantUserInfo = async ({ accountId, tenantId }) => (isMemberSubject(accountId) ? getMember(accountId) : plain(await tenant().services.user.getTenantUserInfo({ id: accountId, tenantId })));
+
   const getTenantUserInfo = async ({ accountId, tenantId, appCode }) => {
-    const info = plain(await tenant().services.user.getTenantUserInfo({ id: accountId, tenantId }));
+    const info = await loadTenantUserInfo({ accountId, tenantId });
     if (!appCode) {
       return info;
     }
@@ -189,7 +217,7 @@ module.exports = ({ fastify, options }) => {
     }
     let info;
     try {
-      info = plain(await tenant().services.user.getTenantUserInfo({ id: accountId, tenantId }));
+      info = await loadTenantUserInfo({ accountId, tenantId });
     } catch (e) {
       return null;
     }
@@ -285,6 +313,7 @@ module.exports = ({ fastify, options }) => {
     tenant,
     tenantEnabled,
     getUser,
+    getMember,
     isSuperAdmin,
     toProfileClaims,
     findAccount,

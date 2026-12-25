@@ -1,5 +1,6 @@
 const { appModuleCode, scopePermissions, isAppEnabledIn } = require('../utils/app-permissions');
 const { COMPANY_FIELDS } = require('../utils/tenant-images');
+const { TENANT_SELECT_MESSAGE_IDS } = require('../utils/error-codes');
 const { isMemberSubject, parseMemberSubject } = require('../utils/member-subject');
 
 const ACTIVE_USER_STATUS = [0, 1];
@@ -41,6 +42,7 @@ module.exports = ({ fastify, options }) => {
   const scopeAppPermissions = (permissions, appCode) => scopePermissions(permissions, moduleCodeOf(appCode));
 
   // 第三方登录的租户用户；开关关闭、成员停用、租户关闭或租户不匹配时返回 null
+  // 数据库等查询异常必须抛出。吞掉后 thirdLoginComplete 会误报 tenantNotAvailable，日志里也看不到原因
   const getMember = async subject => {
     const member = parseMemberSubject(subject);
     if (!member || !options.thirdLogin.enabled || !tenantEnabled()) {
@@ -50,7 +52,11 @@ module.exports = ({ fastify, options }) => {
       const info = plain(await tenant().services.user.getThirdLoginTenantUserInfo({ id: member.tenantUserId }));
       return info && String(info.tenantId) === member.tenantId ? info : null;
     } catch (e) {
-      return null;
+      if (TENANT_SELECT_MESSAGE_IDS.includes(e?.messageId)) {
+        return null;
+      }
+      fastify.log.error({ err: e, tenantId: member.tenantId, tenantUserId: member.tenantUserId }, 'fastify-oidc: 查询第三方登录成员失败');
+      throw e;
     }
   };
 

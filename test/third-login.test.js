@@ -158,6 +158,54 @@ describe('@kne/fastify-oidc 第三方登录（租户用户身份）', function (
     expect(new URL(response.headers.get('location')).searchParams.get('error')).to.equal('login_required');
   });
 
+  it('成员查询异常不能报成租户不可用，成员停用和租户关闭仍报 tenantNotAvailable', async () => {
+    const browser = createBrowser();
+    const complete = async () => {
+      let completeError;
+      await login({
+        as,
+        browser,
+        clientId: 'oidc-spa',
+        redirectUri,
+        resource: audience,
+        extra: { login_provider: 'wecom', tenant_id: 'tenant-a' },
+        onInteraction: async uid => {
+          const base = `${app.origin}/api/oidc/interaction/${uid}`;
+          await browser.json(`${base}/third-login/start`);
+          try {
+            return (await browser.json(`${base}/third-login/complete`, { code: 'wangwu' })).redirectTo;
+          } catch (error) {
+            completeError = error;
+            throw error;
+          }
+        }
+      }).catch(error => {
+        throw completeError || error;
+      });
+    };
+    const lookup = app.fastify.tenant.services.user.getThirdLoginTenantUserInfo;
+    app.fastify.tenant.services.user.getThirdLoginTenantUserInfo = async () => {
+      throw new Error('Connection terminated unexpectedly');
+    };
+    const failed = await complete().catch(error => error);
+    expect(failed.data.messageId).to.not.equal('tenantNotAvailable');
+    expect(failed.data.message).to.not.equal('当前用户不属于该租户或租户已关闭');
+    expect(failed.statusCode).to.equal(500);
+    expect(failed.data.message).to.equal('Connection terminated unexpectedly');
+
+    for (const messageId of ['tenantUserUnavailable', 'tenantUnavailable']) {
+      app.fastify.tenant.services.user.getThirdLoginTenantUserInfo = async () => {
+        throw Object.assign(new Error(messageId), { statusCode: 403, messageScope: '@kne/fastify-tenant', messageId });
+      };
+      const closed = await complete().catch(error => error);
+      expect(closed.statusCode, messageId).to.equal(400);
+      expect(closed.data.messageId, messageId).to.equal('tenantNotAvailable');
+    }
+
+    app.fastify.tenant.services.user.getThirdLoginTenantUserInfo = lookup;
+    await complete();
+  });
+
   it('停用成员后令牌、刷新与会话全部失效', async () => {
     const { tokens, browser } = await signIn({ code: 'wangwu' });
     pending['tenant-a'][0].status = 'closed';

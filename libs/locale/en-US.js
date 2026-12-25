@@ -64,6 +64,7 @@ module.exports = {
   userNotFound: 'User not found',
   accountLoginRequired: 'This sign-in method does not support this action. Please sign in with a platform account',
   thirdLoginUnavailable: 'Third-party sign-in is not available for this request',
+  thirdLoginRedirectInvalid: 'The third-party sign-in return address is invalid or expired',
   tenantUserInactive: 'The member or tenant is disabled. Please contact your administrator',
   tenantNotEnabled: 'Tenant is not enabled in the main project',
   tenantMemberNotFound: 'The user does not belong to this tenant',

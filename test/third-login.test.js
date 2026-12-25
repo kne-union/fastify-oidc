@@ -60,7 +60,10 @@ describe('@kne/fastify-oidc 第三方登录（租户用户身份）', function (
         }
         expect(details.params.loginProvider).to.equal('wecom');
         const started = await browser.json(`${base}/third-login/start`);
-        expect(new URL(started.redirectUrl).searchParams.get('redirect')).to.equal(`/oidc-interaction?uid=${uid}`);
+        const short = new URL(started.redirectUrl).searchParams.get('redirect');
+        expect(short).to.match(/^[A-Z0-9]{6}$/);
+        const restored = await browser.json(`${app.origin}/api/oidc/third-login/redirect`, { code: short });
+        expect(restored.redirect).to.equal(`/oidc-interaction?uid=${uid}`);
         expect(JSON.stringify(started)).not.to.contain('channel-secret');
         return (await browser.json(`${base}/third-login/complete`, { code, tenantId: 'tenant-b', platform: 'dingtalk' })).redirectTo;
       }
@@ -212,6 +215,66 @@ describe('@kne/fastify-oidc 第三方登录（租户用户身份）', function (
     );
     expect(response.status).to.equal(400);
     expect((await response.json()).error).to.equal('invalid_grant');
+  });
+
+  it('没有宿主 shorten 时自行注册 oidc-shorten，start 只把短码交给渠道', async () => {
+    expect(app.fastify.shorten).to.equal(undefined);
+    expect(app.fastify['oidc-shorten'].services.sign).to.be.a('function');
+    const browser = createBrowser();
+    await login({
+      as,
+      browser,
+      clientId: 'oidc-spa',
+      redirectUri,
+      resource: audience,
+      extra: { login_provider: 'wecom', tenant_id: 'tenant-a' },
+      onInteraction: async uid => {
+        const started = await browser.json(`${app.origin}/api/oidc/interaction/${uid}/third-login/start`);
+        const short = new URL(started.redirectUrl).searchParams.get('redirect');
+        expect(short).to.match(/^[A-Z0-9]{6}$/);
+        expect(await app.fastify['oidc-shorten'].services.decode(short)).to.equal(`/oidc-interaction?uid=${uid}`);
+        const restored = await browser.json(`${app.origin}/api/oidc/third-login/redirect`, { code: short });
+        expect(restored).to.deep.equal({ redirect: `/oidc-interaction?uid=${uid}` });
+        return (await browser.json(`${app.origin}/api/oidc/interaction/${uid}/third-login/complete`, { code: 'wangwu' })).redirectTo;
+      }
+    });
+    const invalid = await fetch(`${app.origin}/api/oidc/third-login/redirect`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: 'NOPE00' }) });
+    expect(invalid.status).to.equal(400);
+    expect((await invalid.json()).messageId).to.equal('thirdLoginRedirectInvalid');
+  });
+
+  it('宿主已有 fastify.shorten 时复用，不再注册 oidc-shorten', async () => {
+    await app.fastify.close();
+    memberships = createMemberships();
+    pending = createPending();
+    app = await createApp({
+      users: USERS,
+      tenant: { options: { memberships, pendingMembers: pending } },
+      oidc: { thirdLogin: { enabled: true } },
+      beforeOidc: async fastify => {
+        await fastify.register(require('@kne/fastify-shorten'), { name: 'shorten', dbTableNamePrefix: 't_host_shorten_' });
+      }
+    });
+    redirectUri = `${app.origin}/oidc-callback`;
+    audience = `${app.origin}/api`;
+    as = await discover(`${app.origin}/oidc`);
+    expect(app.fastify.shorten.services.sign).to.be.a('function');
+    expect(app.fastify['oidc-shorten']).to.equal(undefined);
+    const browser = createBrowser();
+    await login({
+      as,
+      browser,
+      clientId: 'oidc-spa',
+      redirectUri,
+      resource: audience,
+      extra: { login_provider: 'wecom', tenant_id: 'tenant-a' },
+      onInteraction: async uid => {
+        const started = await browser.json(`${app.origin}/api/oidc/interaction/${uid}/third-login/start`);
+        const short = new URL(started.redirectUrl).searchParams.get('redirect');
+        expect(await app.fastify.shorten.services.decode(short)).to.equal(`/oidc-interaction?uid=${uid}`);
+        return (await browser.json(`${app.origin}/api/oidc/interaction/${uid}/third-login/complete`, { code: 'wangwu' })).redirectTo;
+      }
+    });
   });
 
   it('开关默认关闭：忽略 login_provider，第三方登录接口不可用，已签发令牌失效', async () => {

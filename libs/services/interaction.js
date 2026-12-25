@@ -138,10 +138,57 @@ module.exports = fp(async (fastify, options) => {
     return { provider, interaction, tenantUser, platform, tenantId, targetId };
   };
 
+  const interactionRedirect = uid => `${options.interactionPage}?uid=${encodeURIComponent(uid)}`;
+
+  const getShortenServices = () => {
+    if (fastify.hasDecorator('shorten') && fastify.shorten?.services?.sign && fastify.shorten?.services?.decode) {
+      return fastify.shorten.services;
+    }
+    if (fastify.hasDecorator('oidc-shorten') && fastify['oidc-shorten']?.services?.sign && fastify['oidc-shorten']?.services?.decode) {
+      return fastify['oidc-shorten'].services;
+    }
+    return null;
+  };
+
+  // 企微等渠道对回跳地址长度有限制，只把短码交给渠道
+  const shortenInteractionRedirect = async uid => {
+    const redirect = interactionRedirect(uid);
+    const shorten = getShortenServices();
+    if (!shorten) {
+      throw createError(BadRequest, 'thirdLoginRedirectInvalid');
+    }
+    return shorten.sign(redirect, Date.now() + options.ttl.interaction * 1000);
+  };
+
+  const decodeThirdLoginRedirect = async ({ code }) => {
+    const value = String(code || '').trim();
+    if (!value) {
+      throw createError(BadRequest, 'thirdLoginRedirectInvalid');
+    }
+    if (value.startsWith(`${options.interactionPage}?`)) {
+      return { redirect: value };
+    }
+    const shorten = getShortenServices();
+    if (!shorten) {
+      throw createError(BadRequest, 'thirdLoginRedirectInvalid');
+    }
+    let redirect;
+    try {
+      redirect = await shorten.decode(value);
+    } catch (e) {
+      throw createError(BadRequest, 'thirdLoginRedirectInvalid');
+    }
+    const prefix = `${options.interactionPage}?uid=`;
+    if (typeof redirect !== 'string' || !redirect.startsWith(prefix) || !/^[A-Za-z0-9_-]+$/.test(redirect.slice(prefix.length))) {
+      throw createError(BadRequest, 'thirdLoginRedirectInvalid');
+    }
+    return { redirect };
+  };
+
   // 第三方授权完成后回到交互页继续。渠道与租户只取自授权请求，不接受前端另传
   const thirdLoginStart = async ({ request, reply, uid, bindToken }) => {
     const { interaction, tenantUser, platform, tenantId, targetId } = await loadThirdLogin({ request, reply, uid });
-    const redirect = `${options.interactionPage}?uid=${encodeURIComponent(interaction.uid)}`;
+    const redirect = await shortenInteractionRedirect(interaction.uid);
     const { redirectUrl, companyName, logo } = await tenantUser.getThirdLoginUrl({ tenantId, platform, targetId, redirect, bindToken });
     return { platform, tenantId, redirectUrl, companyName, logo };
   };
@@ -465,6 +512,7 @@ module.exports = fp(async (fastify, options) => {
     login,
     thirdLoginStart,
     thirdLoginComplete,
+    decodeThirdLoginRedirect,
     selectTenant,
     mfaSend,
     mfaVerify,

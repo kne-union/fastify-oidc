@@ -580,11 +580,15 @@ oidc-provider 的交互地址，303 跳转到 `${ORIGIN}${interactionPage}?uid={
 
 ###### POST /api/oidc/interaction/{uid}/third-login/start
 
-授权请求带 `login_provider` 与 `tenant_id` 时可用，返回 `{ platform, tenantId, redirectUrl, companyName, logo }`。前端跳转 `redirectUrl`，第三方授权完成后回到 `${interactionPage}?uid={uid}`。
+授权请求带 `login_provider` 与 `tenant_id` 时可用，返回 `{ platform, tenantId, redirectUrl, companyName, logo }`。前端跳转 `redirectUrl`，第三方授权完成后回到 `${interactionPage}?uid={uid}`。交给渠道的 `redirect` 是短码，有效期与登录交互相同；回调页再调用还原接口换回交互页地址。
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | bindToken | string | 否 | 第三方账号绑定 token |
+
+###### POST /api/oidc/third-login/redirect
+
+无需登录。参数 `code`（必填）为回调里的短码，返回 `{ redirect }`。`code` 已是交互页地址时原样返回。短码无效、过期，或还原结果不是交互页地址时返回 400。
 
 ###### POST /api/oidc/interaction/{uid}/third-login/complete
 
@@ -1095,6 +1099,7 @@ standalone 应用自己是 IdP，用户和租户都在本地维护。它与主�
 - 租户 MFA 同样生效，凭证与平台账号分开；重置时传 `tenantUserId`
 - 成员停用、角色变化等由 `onPermissionChange` 的 `tenantUserIds` 撤销令牌
 - 关闭开关后已签发的租户用户令牌与会话立即失效
+- 注册时若 `fastify.shorten` 已有 `services.sign` / `decode` 则复用；否则自行注册 `@kne/fastify-shorten`（`name: oidc-shorten`，`enableHttp: false`）。宿主的全局 shorten 必须写在本插件之前。start 把 `${interactionPage}?uid={uid}` 签成短码，回调页用 `POST /api/oidc/third-login/redirect` 还原
 
 fastify-tenant 接入方式：
 

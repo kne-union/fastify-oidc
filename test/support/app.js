@@ -44,7 +44,7 @@ const addTestRoutes = fastify => {
 /**
  * 启动一个真实监听端口的应用（oidc-provider 的 issuer / 回调地址都需要可访问的 origin）
  */
-const createApp = async ({ mode = 'standalone', users = [], memberships, tenant, files, oidc: oidcOptions = {}, intl, port, db, beforeSync, setup } = {}) => {
+const createApp = async ({ mode = 'standalone', users = [], memberships, tenant, files, oidc: oidcOptions = {}, intl, port, db, beforeSync, beforeOidc, setup } = {}) => {
   port = port || (await getFreePort());
   const origin = `http://127.0.0.1:${port}`;
   const fastify = Fastify({ logger: false });
@@ -60,6 +60,9 @@ const createApp = async ({ mode = 'standalone', users = [], memberships, tenant,
   }
   if (files) {
     await fastify.register(fakeFileManager, { files });
+  }
+  if (beforeOidc) {
+    await beforeOidc(fastify);
   }
   await fastify.register(
     oidc,

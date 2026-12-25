@@ -181,13 +181,33 @@ module.exports = fp(async (fastify, options) => {
   );
 
   fastify.post(
+    `${options.prefix}/third-login/redirect`,
+    {
+      schema: {
+        'x-mcp-deny': true,
+        tags,
+        summary: '还原第三方登录短回跳地址',
+        description: '无需登录。渠道回调带回的 redirect 若是短码，前端用它换回 /oidc-interaction?uid=。短码无效或过期返回 400',
+        body: { type: 'object', required: ['code'], properties: { code: { type: 'string', description: 'third-login/start 交给渠道的短码；若已是交互页地址则原样返回' } } },
+        response: success('还原后的回跳地址', {
+          type: 'object',
+          properties: {
+            redirect: str('登录交互页地址，含 uid')
+          }
+        })
+      }
+    },
+    wrap(async request => services.interaction.decodeThirdLoginRedirect({ code: request.body?.code }))
+  );
+
+  fastify.post(
     `${base}/third-login/start`,
     {
       schema: {
         'x-mcp-deny': true,
         tags,
         summary: '获取第三方登录跳转地址',
-        description: `仅 login 步骤且授权请求带 login_provider、tenant_id 时可调用，${HINT}。第三方授权完成后回到登录交互页`,
+        description: `仅 login 步骤且授权请求带 login_provider、tenant_id 时可调用，${HINT}。第三方授权完成后回到登录交互页；交给渠道的 redirect 是短码`,
         params,
         body: { type: 'object', properties: { bindToken: { type: 'string', description: '第三方账号绑定 token，通过绑定链接进入时传入' } } },
         response: success('第三方登录跳转信息', {

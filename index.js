@@ -140,6 +140,19 @@ module.exports = fp(
       fastify.decorateRequest('user', null);
     }
 
+    // 第三方登录回跳地址要缩短。宿主已有 fastify.shorten 就复用；否则用自己的 name 注册，避免占住模型名 shorten
+    if (runtime.idpEnabled) {
+      const hostShortenReady = fastify.hasDecorator('shorten') && fastify.shorten?.services?.sign && fastify.shorten?.services?.decode;
+      const ownShortenReady = fastify.hasDecorator('oidc-shorten') && fastify['oidc-shorten']?.services?.sign && fastify['oidc-shorten']?.services?.decode;
+      if (!hostShortenReady && !ownShortenReady) {
+        await fastify.register(require('@kne/fastify-shorten'), {
+          name: 'oidc-shorten',
+          dbTableNamePrefix: `${options.dbTableNamePrefix}oidc_`,
+          enableHttp: false
+        });
+      }
+    }
+
     const translator = createTranslator({ fastify, options });
     const idp = runtime.idpEnabled ? createIdp({ fastify, options, translator }) : null;
     const revocation = createRevocation({

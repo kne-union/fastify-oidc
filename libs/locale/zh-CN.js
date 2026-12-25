@@ -64,6 +64,7 @@ module.exports = {
   userNotFound: '用户不存在',
   accountLoginRequired: '当前登录方式不支持此操作，请使用平台账号登录',
   thirdLoginUnavailable: '当前登录请求不支持第三方登录',
+  thirdLoginRedirectInvalid: '第三方登录回跳地址无效或已过期',
   tenantUserInactive: '当前成员或租户已停用，请联系管理员',
   tenantNotEnabled: '主项目未启用租户',
   tenantMemberNotFound: '用户不属于该租户',

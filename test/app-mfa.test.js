@@ -250,6 +250,28 @@ describe('@kne/fastify-oidc 应用级 MFA', function () {
     }
   });
 
+  it('无用户会话的超管请求只校验身份，不要求应用级 MFA', async () => {
+    const ctx = await boot({ audience: 'admin', methods: ['email'], maxAge: 86400 });
+    try {
+      const allowed = await getJson(`${ctx.app.origin}/api/open-admin`, null, { 'x-open-user': '2002' });
+      expect(allowed.status).to.equal(200);
+      const accountAllowed = await getJson(`${ctx.app.origin}/api/account-open-admin`, null, { 'x-open-user': '2002' });
+      expect(accountAllowed.status).to.equal(200);
+      const denied = await getJson(`${ctx.app.origin}/api/open-admin`, null, { 'x-open-user': '2001' });
+      expect(denied.status).to.equal(403);
+      expect(denied.body.messageId).to.equal('superAdminRequired');
+      const identity = await getJson(`${ctx.app.origin}/api/super-admin-identity?id=2002`);
+      expect(identity.status).to.equal(200);
+      expect(identity.body.ok).to.equal(true);
+      const admin = await run(ctx, { credentials: { email: 'admin@test.com', password: 'pwd-2' }, tenantId: 'tenant-a' });
+      const blocked = await getJson(`${ctx.app.origin}/api/admin-only`, admin.tokens.access_token);
+      expect(blocked.status).to.equal(403);
+      expect(blocked.body.messageId).to.equal('appMfaRequired');
+    } finally {
+      await ctx.app.fastify.close();
+    }
+  });
+
   it('超管接口按验证时间放行，超过 maxAge 后即使没有退出也会拒绝', async () => {
     const ctx = await boot({ audience: 'admin', methods: ['email'], maxAge: 60 });
     try {

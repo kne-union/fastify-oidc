@@ -91,7 +91,7 @@ token 中的租户相关 claim 以命名空间为前缀（默认 `${ORIGIN}/`，
 
 ##### 应用级 MFA
 
-与租户 MFA 分开。`all` 在登录后、选租户前出现 `app_mfa`。`admin` 不在登录或进入租户时出现，而是在调用超级管理员接口（`authenticate.admin`）时检查；未在有效期内完成则返回 `appMfaRequired`，前端用 `acr_values=app_mfa` 重新授权。验证器密钥、恢复码和本机凭证按账号存在 OIDC，租户 MFA 再开启时直接复用，不用登记第二次。
+与租户 MFA 分开。`all` 在登录后、选租户前出现 `app_mfa`。`admin` 不在登录或进入租户时出现，而是在用户会话调用超级管理员接口（`authenticate.admin`）时检查；未在有效期内完成则返回 `appMfaRequired`，前端用 `acr_values=app_mfa` 重新授权。没有用户会话的请求只校验超管身份。验证器密钥、恢复码和本机凭证按账号存在 OIDC，租户 MFA 再开启时直接复用，不用登记第二次。
 
 | 环境变量 | 默认 | 说明 |
 |----------|------|------|
@@ -140,7 +140,7 @@ flowchart TD
 | 权限路 | 触发点 | MFA |
 |--------|--------|-----|
 | 用户类（含 userInfo） | `authenticate.user` | `OIDC_APP_MFA=all` 时要求应用级通过态，否则 `appMfaRequired` |
-| 超管类 | `authenticate.admin` / `checkIsSuperAdmin` | `admin` 或 `all` 时要求应用级通过态，否则 `appMfaRequired` |
+| 超管类 | `authenticate.admin` / `checkIsSuperAdmin` | 仅用户会话在 `admin` 或 `all` 时要求应用级通过态，否则 `appMfaRequired`；无 `sessionUid` 的内部查询与签名请求只判断超管身份 |
 | 租户类 | `authenticate.tenantUser` | 所属租户开启 MFA 且未在 maxAge 内通过则 `mfaRequired` |
 
 平台超管授权未带 `tenant_id`、本轮未选租户时：不自动绑定单租户，交互层也不因残留租户弹出租户 MFA（硬闸门仍在 `authenticate.tenantUser`）。
@@ -728,7 +728,7 @@ client 模式切换租户需带 `tenant_id` 重新走授权（租户在 token �
 | `authenticate.user` | 校验 `Authorization: Bearer / DPoP`（SSE 请求即 `Accept: text/event-stream` 且无该头时，读 query 中的 `Authorization` / `DPoP`，供原生 EventSource 使用），填充 `request.user` 与兼容字段；无 token 且 `legacyToken` 时回退 `x-user-token`；拒绝 client 令牌 |
 | `authenticate.member` | 在 `authenticate.user` 的基础上同时接受第三方登录的租户用户身份，只用于租户接口；租户用户身份会直接填充 `request.tenantUserInfo` 并检查租户 MFA |
 | `authenticate.tenantUser` | 按 `tenantSource` 填充 `request.tenantUserInfo`；legacy 请求委托给 fastify-tenant |
-| `authenticate.admin` | 委托 fastify-account 的超级管理员校验 |
+| `authenticate.admin` | 超级管理员校验。用户会话在 `OIDC_APP_MFA=admin\|all` 时要求应用级通过态；无用户会话的请求（如签名 Open API）只校验 `isSuperAdmin` |
 | `authenticate.scope(...scopes)` | 返回中间件，校验 token scope |
 | `authenticate.permission(...codes)` | 返回中间件，校验租户权限（`local` / `remote` 实时查询；`claims` 使用 token 中的 permissions） |
 | `authenticate.client(...scopes)` | 返回中间件，只接受 `aud` 为 `serviceAudience` 的 client 令牌 |

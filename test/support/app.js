@@ -38,6 +38,16 @@ const addTestRoutes = fastify => {
   }
   fastify.get('/api/need-permission', { onRequest: [authenticate.user, authenticate.permission('order:read')] }, async () => ({ ok: true }));
   fastify.get('/api/admin-only', { onRequest: [authenticate.user, authenticate.admin] }, async () => ({ ok: true }));
+  // 模拟签名 Open API：只有 userInfo / openApiPayload，没有 OIDC 用户会话
+  const fillOpenUser = async request => {
+    request.userInfo = await fastify.account.services.user.getUser({ id: request.headers['x-open-user'] });
+    request.openApiPayload = request.userInfo;
+  };
+  fastify.get('/api/open-admin', { onRequest: [fillOpenUser, authenticate.admin] }, async () => ({ ok: true }));
+  fastify.get('/api/account-open-admin', { onRequest: [fillOpenUser, fastify.account.authenticate.admin] }, async () => ({ ok: true }));
+  fastify.get('/api/super-admin-identity', async request => ({
+    ok: (await fastify.account.services.admin.checkIsSuperAdmin({ id: request.query.id })) === true
+  }));
   fastify.get('/api/service-only', { onRequest: [authenticate.client('user:read')] }, async request => ({ clientId: request.user.clientId }));
 };
 

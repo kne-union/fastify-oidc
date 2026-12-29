@@ -349,7 +349,7 @@ client 模式切换租户需带 `tenant_id` 重新走授权（租户在 token �
 | `authenticate.user` | 校验 `Authorization: Bearer / DPoP`（SSE 请求即 `Accept: text/event-stream` 且无该头时，读 query 中的 `Authorization` / `DPoP`，供原生 EventSource 使用），填充 `request.user` 与兼容字段；无 token 且 `legacyToken` 时回退 `x-user-token`；拒绝 client 令牌 |
 | `authenticate.member` | 在 `authenticate.user` 的基础上同时接受第三方登录的租户用户身份，只用于租户接口；租户用户身份会直接填充 `request.tenantUserInfo` 并检查租户 MFA |
 | `authenticate.tenantUser` | 按 `tenantSource` 填充 `request.tenantUserInfo`；legacy 请求委托给 fastify-tenant |
-| `authenticate.admin` | 委托 fastify-account 的超级管理员校验 |
+| `authenticate.admin` | 超级管理员校验。用户会话在 `OIDC_APP_MFA=admin\|all` 时要求应用级通过态；无用户会话的请求（如签名 Open API）只校验 `isSuperAdmin` |
 | `authenticate.scope(...scopes)` | 返回中间件，校验 token scope |
 | `authenticate.permission(...codes)` | 返回中间件，校验租户权限（`local` / `remote` 实时查询；`claims` 使用 token 中的 permissions） |
 | `authenticate.client(...scopes)` | 返回中间件，只接受 `aud` 为 `serviceAudience` 的 client 令牌 |

@@ -73,7 +73,7 @@ token 中的租户相关 claim 以命名空间为前缀（默认 `${ORIGIN}/`，
 
 #### 应用级 MFA
 
-与租户 MFA 分开。`all` 在登录后、选租户前出现 `app_mfa`。`admin` 不在登录或进入租户时出现，而是在调用超级管理员接口（`authenticate.admin`）时检查；未在有效期内完成则返回 `appMfaRequired`，前端用 `acr_values=app_mfa` 重新授权。验证器密钥、恢复码和本机凭证按账号存在 OIDC，租户 MFA 再开启时直接复用，不用登记第二次。
+与租户 MFA 分开。`all` 在登录后、选租户前出现 `app_mfa`。`admin` 不在登录或进入租户时出现，而是在用户会话调用超级管理员接口（`authenticate.admin`）时检查；未在有效期内完成则返回 `appMfaRequired`，前端用 `acr_values=app_mfa` 重新授权。没有用户会话的请求只校验超管身份。验证器密钥、恢复码和本机凭证按账号存在 OIDC，租户 MFA 再开启时直接复用，不用登记第二次。
 
 | 环境变量 | 默认 | 说明 |
 |----------|------|------|
@@ -122,7 +122,7 @@ flowchart TD
 | 权限路 | 触发点 | MFA |
 |--------|--------|-----|
 | 用户类（含 userInfo） | `authenticate.user` | `OIDC_APP_MFA=all` 时要求应用级通过态，否则 `appMfaRequired` |
-| 超管类 | `authenticate.admin` / `checkIsSuperAdmin` | `admin` 或 `all` 时要求应用级通过态，否则 `appMfaRequired` |
+| 超管类 | `authenticate.admin` / `checkIsSuperAdmin` | 仅用户会话在 `admin` 或 `all` 时要求应用级通过态，否则 `appMfaRequired`；无 `sessionUid` 的内部查询与签名请求只判断超管身份 |
 | 租户类 | `authenticate.tenantUser` | 所属租户开启 MFA 且未在 maxAge 内通过则 `mfaRequired` |
 
 平台超管授权未带 `tenant_id`、本轮未选租户时：不自动绑定单租户，交互层也不因残留租户弹出租户 MFA（硬闸门仍在 `authenticate.tenantUser`）。

@@ -8,6 +8,7 @@ module.exports = {
   tenantNotSelected: '当前登录未选择租户',
   tenantUnavailable: '当前租户已不可用，请重新选择租户',
   accountPluginMissing: '未安装 fastify-account，无法校验管理员权限',
+  superAdminRequired: '不能执行该操作，需要超级管理员权限',
   scopeMissing: '缺少 scope: {scopes}',
   permissionMissing: '缺少权限: {permissions}',
   dpopSchemeRequired: 'DPoP 绑定的令牌必须使用 DPoP 认证方案',

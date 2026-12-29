@@ -8,6 +8,7 @@ module.exports = {
   tenantNotSelected: 'No tenant is selected for the current login',
   tenantUnavailable: 'The current tenant is no longer available. Select a tenant again',
   accountPluginMissing: 'fastify-account is not installed, unable to verify administrator permission',
+  superAdminRequired: 'This operation requires super administrator permission',
   scopeMissing: 'Missing scope: {scopes}',
   permissionMissing: 'Missing permission: {permissions}',
   dpopSchemeRequired: 'A DPoP-bound token must use the DPoP authorization scheme',

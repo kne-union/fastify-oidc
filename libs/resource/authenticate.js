@@ -326,28 +326,50 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
     request[contextName] = buildTenantUserFromClaims(request.user);
   };
 
+  const appMfaForAdmin = () => ['admin', 'all'].includes(options.appMfa?.audience);
+
+  // 用户会话：oidc.user 写过 request.user，或 userInfo 上有 sessionUid 键。
+  // Open API / 内部 { id } 查询没有用户会话，只做超管身份判断。
+  const isUserSession = request => !!request.user || Object.prototype.hasOwnProperty.call(request.userInfo || {}, 'sessionUid');
+
+  const identityCheckIsSuperAdmin = () => {
+    const check = account()?.services?.admin?.checkIsSuperAdmin;
+    return check?.kneAppMfaOriginal || check;
+  };
+
+  const requireAdminAppMfa = async request => {
+    if (!appMfaForAdmin() || !isUserSession(request)) {
+      return;
+    }
+    await requireAppMfaFresh({
+      accountId: request.user?.userId || request.userInfo?.id,
+      sessionUid: request.user?.sessionUid || request.userInfo?.sessionUid
+    });
+  };
+
+  // admin 就是超管钩子：身份用 account 原始判断，MFA 只打在用户会话上
   const admin = async request => {
     if (!account()) {
       throw createError(Forbidden, 'accountPluginMissing');
     }
-    await account().authenticate.admin(request);
+    if (!request.userInfo && request.openApiPayload) {
+      request.userInfo = request.openApiPayload;
+    }
+    const check = identityCheckIsSuperAdmin();
+    if (!check || !(await check(request.userInfo))) {
+      throw createError(Forbidden, 'superAdminRequired');
+    }
+    request.userInfo.isAdmin = true;
+    await requireAdminAppMfa(request);
   };
 
-  const appMfaForAdmin = () => ['admin', 'all'].includes(options.appMfa?.audience);
-
-  // 业务里的超管接口直接调用 account.authenticate.admin，不经过 oidc.authenticate.admin
+  // 仍走 account.authenticate.admin 的调用方：身份沿用原函数，MFA 改成同一套会话规则
   const accountAdmin = account()?.authenticate;
   if (accountAdmin?.admin && !accountAdmin.admin.kneAppMfa) {
     const originalAdmin = accountAdmin.admin;
     const guardedAdmin = async request => {
       await originalAdmin(request);
-      if (!appMfaForAdmin()) {
-        return;
-      }
-      await requireAppMfaFresh({
-        accountId: request.user?.userId || request.userInfo?.id,
-        sessionUid: request.user?.sessionUid || request.userInfo?.sessionUid
-      });
+      await requireAdminAppMfa(request);
     };
     guardedAdmin.kneAppMfa = true;
     accountAdmin.admin = guardedAdmin;
@@ -355,12 +377,16 @@ module.exports = ({ fastify, options, verifier, dpop, revocation, userMirror, se
 
   // 账号插件的超管路由在 oidc 加载前就捕获了原来的 admin 函数，改属性拦不到。
   // 那些路由在请求时仍会调用 services.admin.checkIsSuperAdmin。
+  // 只有 user() 写过 sessionUid 键的入参才是用户请求，其它内部调用不拦
   const adminServices = account()?.services?.admin;
   if (adminServices?.checkIsSuperAdmin && !adminServices.checkIsSuperAdmin.kneAppMfa) {
     const originalCheck = adminServices.checkIsSuperAdmin.bind(adminServices);
     const guardedCheck = async user => {
       const isAdmin = await originalCheck(user);
       if (isAdmin !== true || !appMfaForAdmin()) {
+        return isAdmin;
+      }
+      if (!user || !Object.prototype.hasOwnProperty.call(user, 'sessionUid')) {
         return isAdmin;
       }
       await requireAppMfaFresh({
